@@ -1,20 +1,25 @@
 package com.example.leaveplatform.reporting;
 
 import java.time.LocalDate;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import com.example.leaveplatform.leave.LeaveStatus;
 
 /**
  * One officer's leave record for one year, as a sheet the office prints and
- * files: a page of A4 upright per person, the year's balance figures above the
- * requests that produced them and a signature line below.
+ * files: a page of A4 upright per person, the year's balance figures for each
+ * kind of leave above the requests that produced them and a signature line
+ * below.
  *
- * <p>It follows the screen a head of department uses today, with two of its habits left
+ * <p>It follows the screen a head of department uses today, with three of its habits left
  * behind. The period is printed on the sheet, because a record with no year on
- * it cannot be put back in the right file. And the balance is labelled as the
- * day it was read rather than presented as the state of the last day of that
- * year, because the platform does not keep a snapshot of a balance and would be
- * inventing one.
+ * it cannot be put back in the right file. The balance is labelled as the day it
+ * was read rather than presented as the state of the last day of that year,
+ * because the platform does not keep a snapshot of a balance and would be
+ * inventing one. And each figure names the kind of leave it belongs to, because
+ * a sheet that adds up one allowance and heads it "days granted" understates a
+ * person's year without showing it.
  *
  * <p>The rows are requests, not days. A blank line is never a mark of presence,
  * the totals are added from the rows above them instead of from a second query,
@@ -70,7 +75,9 @@ final class EmployeeRecordPage {
         int earnedBack = 0;
         int refused = 0;
         int withdrawn = 0;
+        Set<String> kinds = new HashSet<>();
         for (EmployeeRecord.Entry entry : record.entries()) {
+            kinds.add(entry.leaveType());
             if (entry.status() == LeaveStatus.APPROVED) {
                 approved += entry.days();
                 if (entry.compensatory()) {
@@ -94,6 +101,12 @@ final class EmployeeRecordPage {
                 .append(waiting == 1 ? "</b> day still waiting" : "</b> days still waiting")
                 .append(" out of <b>").append(record.entries().size())
                 .append(record.entries().size() == 1 ? "</b> request" : "</b> requests");
+        if (kinds.size() > 1) {
+            // Two kinds of leave are two allowances; a single total that adds them
+            // together has to say so, or a reader takes it for one kind's figure.
+            out.append(", of ").append(kinds.size())
+                    .append(" kinds of leave counted together");
+        }
         if (refused > 0) {
             out.append(", <b>").append(refused).append("</b> refused");
         }
@@ -128,27 +141,36 @@ final class EmployeeRecordPage {
         who(out, "Department", record.department());
         out.append("</tbody></table>");
 
-        out.append("<div class=\"balance\"><div><b>").append(record.allocated())
-                .append("</b><span>days granted for ").append(record.year()).append("</span></div>")
-                .append("<div><b>").append(record.used()).append("</b><span>days spent</span></div>")
-                .append("<div><b>").append(record.remaining()).append("</b><span>days left</span></div>")
-                .append("</div>");
-        out.append("<p class=\"asof\">The three figures above are this year's balance as it stood on ")
-                .append(Paper.day(onDay))
+        out.append("<table class=\"balance\"><thead><tr><th>Kind of leave</th>")
+                .append("<th class=\"c\">Granted for ").append(record.year()).append("</th>")
+                .append("<th class=\"c\">Spent</th><th class=\"c\">Left</th></tr></thead><tbody>");
+        for (EmployeeRecord.Balance line : record.balances()) {
+            out.append("<tr><th>").append(Paper.esc(line.leaveType())).append("</th>")
+                    .append("<td class=\"c\">").append(line.allocated()).append("</td>")
+                    .append("<td class=\"c\">").append(line.used()).append("</td>")
+                    .append("<td class=\"c\">").append(line.remaining()).append("</td></tr>");
+        }
+        out.append("</tbody></table>");
+        out.append("<p class=\"asof\">Each line above is that kind of leave's balance for ")
+                .append(record.year())
+                .append(" as it stood on ").append(Paper.day(onDay))
                 .append(", the day this page was printed, not as it stood on 31 December ")
                 .append(record.year())
-                .append(". Public holidays are not leave days; weekends are counted, as they always were, ")
-                .append("so a request that spans a Saturday is charged for it.</p>");
+                .append(". A kind with no line is one this person holds no figure for and asked ")
+                .append("for nothing of in that year. Public holidays are not leave days; weekends ")
+                .append("are counted, as they always were, so a request that spans a Saturday is ")
+                .append("charged for it.</p>");
 
-        out.append("<table class=\"log\"><thead><tr><th>Request</th><th>From</th><th>To</th>")
+        out.append("<table class=\"log\"><thead><tr><th>Request</th><th>Leave</th><th>From</th><th>To</th>")
                 .append("<th class=\"c\">Days</th><th>Status</th><th class=\"c\">Decided</th>")
                 .append("<th class=\"c\">Duty off</th></tr></thead><tbody>");
         if (record.entries().isEmpty()) {
-            out.append("<tr class=\"none\"><td colspan=\"7\">Nothing asked for this year</td></tr>");
+            out.append("<tr class=\"none\"><td colspan=\"8\">Nothing asked for this year</td></tr>");
         }
         for (EmployeeRecord.Entry entry : record.entries()) {
             out.append("<tr").append(entry.waiting() ? " class=\"waiting\"" : "").append(">")
                     .append("<td class=\"ref\">").append(Paper.esc(entry.reference())).append("</td>")
+                    .append("<td>").append(Paper.esc(entry.leaveType())).append("</td>")
                     .append("<td>").append(Paper.day(entry.startDate())).append("</td>")
                     .append("<td>").append(Paper.day(entry.endDate())).append("</td>")
                     .append("<td class=\"c\">").append(entry.days()).append("</td>")
@@ -206,10 +228,14 @@ final class EmployeeRecordPage {
                 table.who { width: 100%; margin-top: 3mm; border-collapse: collapse; font-size: 10.5pt; }
                 table.who th { width: 38mm; text-align: left; font-weight: normal; padding: 1mm 0; }
                 table.who td { border-bottom: 0.25mm solid #000; padding: 1mm; }
-                .balance { display: flex; gap: 4mm; margin-top: 4mm; }
-                .balance div { flex: 1; border: 0.35mm solid #000; padding: 2mm; text-align: center; }
-                .balance b { display: block; font-size: 15pt; }
-                .balance span { display: block; font-size: 8.5pt; margin-top: 1mm; }
+                table.balance { width: 100%; margin-top: 4mm; border-collapse: collapse;
+                               font-size: 10.5pt; }
+                table.balance th { text-align: left; font-weight: normal; padding: 1mm 2mm; }
+                table.balance th.c, table.balance td.c { text-align: center; }
+                table.balance thead tr { border-bottom: 0.35mm solid #000; }
+                table.balance thead th { font-size: 9pt; }
+                table.balance tbody tr { border-bottom: 0.25mm solid #999; }
+                table.balance td { padding: 1mm 2mm; }
                 .asof { margin: 2mm 0 0; font-size: 8pt; text-align: justify; color: #333; }
                 table.log { width: 100%; margin-top: 4mm; border-collapse: collapse; font-size: 9.5pt; }
                 table.log th { border: 0.25mm solid #000; background: #eeeeee; padding: 1mm;

@@ -6,7 +6,9 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import org.springframework.data.domain.PageRequest;
@@ -29,6 +31,7 @@ import com.example.leaveplatform.leave.LeaveApplicationSpecifications;
 import com.example.leaveplatform.leave.LeaveBalance;
 import com.example.leaveplatform.leave.LeaveBalanceRepository;
 import com.example.leaveplatform.leave.LeaveFilter;
+import com.example.leaveplatform.leave.LeaveRuleException;
 import com.example.leaveplatform.leave.LeaveStatus;
 import com.example.leaveplatform.leave.LeaveType;
 import com.example.leaveplatform.leave.LeaveTypeRepository;
@@ -59,7 +62,7 @@ public class ReportService {
 
     /**
      * How the university's paper writes a department head's designation, as the
-     * the earlier application form has always written it: the head of a department signs as its
+     * earlier application form has always written it: the head of a department signs as its
      * chairman, and their own leave is sanctioned one level up.
      */
     static final String HEAD_DESIGNATION_ON_PAPER = "HOD & CHAIRMAN";
@@ -82,9 +85,18 @@ public class ReportService {
             List.of("No", "Reference", "Staff No", "Name", "Department", "Type", "From", "To", "Days",
                     "Status", "Compensatory", "Reason", "Remarks", "Applied On", "Decided On");
 
-    private static final List<String> SUMMARY_HEADINGS = List.of("Staff No", "Name", "Department",
-            "Designation", "Year", "Allocated", "Used", "Remaining", "Approved Days", "Waiting Days",
-            "Requests");
+    /**
+     * The staff summary's columns. The three balance figures carry the name of
+     * the kind of leave they add up because they hold one kind only: a column
+     * that says "Granted" over a sheet that leaves a second kind out is the
+     * mistake a reader cannot see, and it is the reason this report asks.
+     */
+    private static List<String> summaryHeadings(String leaveTypeName) {
+        return List.of("Staff No", "Name", "Department", "Designation", "Year",
+                "Granted (" + leaveTypeName + ")", "Used (" + leaveTypeName + ")",
+                "Remaining (" + leaveTypeName + ")", "Approved Days (every kind)",
+                "Waiting Days (every kind)", "Requests (every kind)");
+    }
 
     private final AppUserRepository users;
     private final EmployeeRepository employees;
@@ -120,9 +132,17 @@ public class ReportService {
                 .toList();
     }
 
+    /**
+     * The staff summary, with its three balance figures read from one kind of
+     * leave. Nothing named means casual leave, the kind every sheet in the pilot
+     * has shown; the heading of those columns says which kind a file's figures
+     * are, because a reader of a spreadsheet has no screen above it to ask.
+     */
     @Transactional(readOnly = true)
-    public List<StaffSummaryRow> staffSummary(String username, Long departmentId, int year) {
-        return buildSummary(scopeOf(username, departmentId), year);
+    public List<StaffSummaryRow> staffSummary(String username, Long departmentId, int year,
+            String leaveTypeCode) {
+        Long scope = scopeOf(username, departmentId);
+        return buildSummary(scope, year, reportType(leaveTypeCode));
     }
 
     /**
@@ -149,6 +169,32 @@ public class ReportService {
     }
 
     /**
+     * The kinds of leave a report may be asked about, for the box beside the
+     * balance columns.
+     *
+     * <p>A closed kind is on the list: the year spent under it was spent under
+     * it, and a report that can no longer add its figures up would be a reason to
+     * leave a kind open that the office has finished with.
+     */
+    @Transactional(readOnly = true)
+    public List<ReportType> reportTypes(String username) {
+        scopeOf(username, null);
+        return types.findAllByOrderByCodeAsc().stream()
+                .map(kind -> new ReportType(kind.getCode(), kind.getName(), kind.isActive()))
+                .toList();
+    }
+
+    /**
+     * One choice in the report's kind-of-leave box: the code to ask with, the
+     * name to read, and whether the office still offers it for a new request.
+     * A closed kind stays reportable, so the screen says so rather than leaving
+     * a reader to wonder why a figures column exists for a kind nobody may ask
+     * for.
+     */
+    public record ReportType(String code, String name, boolean active) {
+    }
+
+    /**
      * Not read-only: writing the download into the audit trail is part of the
      * export, so that who took a spreadsheet, of which department, with which
      * filter, is still answerable afterwards.
@@ -163,30 +209,38 @@ public class ReportService {
     }
 
     @Transactional
-    public CsvFile staffSummaryCsv(String username, Long departmentId, int year) {
+    public CsvFile staffSummaryCsv(String username, Long departmentId, int year, String leaveTypeCode) {
         Long scope = scopeOf(username, departmentId);
-        List<StaffSummaryRow> rows = buildSummary(scope, year);
-        exported("staff summary", scope, "year " + year + ", " + rows.size() + " employee(s)");
-        return CsvFile.of("app-staff-summary-" + year + ".csv", SUMMARY_HEADINGS,
-                rows.stream().map(ReportService::summaryCells).toList());
+        LeaveType kind = reportType(leaveTypeCode);
+        List<StaffSummaryRow> rows = buildSummary(scope, year, kind);
+        exported("staff summary", scope, "year " + year + ", " + kind.getName()
+                + " figures, " + rows.size() + " employee(s)");
+        return CsvFile.of("app-staff-summary-" + year + "-" + kind.getCode() + ".csv",
+                summaryHeadings(kind.getName()), rows.stream().map(ReportService::summaryCells).toList());
     }
 
     /**
      * One month of the attendance sheet: every employee the caller may see, one
-     * mark per day.
+     * mark per day. The marks are of every kind of leave; the three balance
+     * figures are one kind's, named by the sheet itself.
      */
     @Transactional(readOnly = true)
-    public AttendanceSheet attendanceSheet(String username, Long departmentId, int year, int month) {
-        return buildSheet(scopeOf(username, departmentId), year, month);
+    public AttendanceSheet attendanceSheet(String username, Long departmentId, int year, int month,
+            String leaveTypeCode) {
+        Long scope = scopeOf(username, departmentId);
+        return buildSheet(scope, year, month, reportType(leaveTypeCode));
     }
 
     @Transactional
-    public CsvFile attendanceCsv(String username, Long departmentId, int year, int month) {
+    public CsvFile attendanceCsv(String username, Long departmentId, int year, int month,
+            String leaveTypeCode) {
         Long scope = scopeOf(username, departmentId);
-        AttendanceSheet sheet = buildSheet(scope, year, month);
-        exported("attendance sheet", scope, sheet.label() + ", " + sheet.rows().size() + " employee(s)");
-        return CsvFile.of("app-attendance-" + sheet.year() + "-" + "%02d".formatted(sheet.month()) + ".csv",
-                sheetHeadings(sheet), sheet.rows().stream().map(ReportService::sheetCells).toList());
+        AttendanceSheet sheet = buildSheet(scope, year, month, reportType(leaveTypeCode));
+        exported("attendance sheet", scope, sheet.label() + ", " + sheet.balanceTypeName()
+                + " figures, " + sheet.rows().size() + " employee(s)");
+        return CsvFile.of("app-attendance-" + sheet.year() + "-" + "%02d".formatted(sheet.month())
+                + "-" + sheet.balanceTypeCode() + ".csv", sheetHeadings(sheet),
+                sheet.rows().stream().map(ReportService::sheetCells).toList());
     }
 
     /**
@@ -211,6 +265,17 @@ public class ReportService {
             if (scope != null && !scope.equals(application.getEmployee().getDepartment().getId())) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN,
                         "A department head can only print forms for their own department.");
+            }
+            if (!LeaveType.CASUAL.equals(application.getLeaveType().getCode())) {
+                // The sheet is the university's printed casual leave form - its
+                // heading, its form code and its notes. A request of another kind
+                // has its own paper, and putting it on this one would hand an
+                // officer a document that misstates what was asked for.
+                throw new LeaveRuleException(("%s (%s) is %s, which is not printed on the casual"
+                        + " leave form. The request itself, with its kind of leave, is in the"
+                        + " leave register and on the staff member's leave record.")
+                        .formatted(referenceOf(application), application.getStartDate(),
+                                application.getLeaveType().getName()));
             }
             forms.add(toForm(application));
         }
@@ -240,7 +305,7 @@ public class ReportService {
     public String employeeRecords(String username, List<Long> employeeIds, int year) {
         Long scope = scopeOf(username, null);
         checkYear(year);
-        LeaveType casual = casualType();
+        List<LeaveType> kinds = types.findAllByOrderByCodeAsc();
         List<Employee> named = new ArrayList<>();
         for (Long id : chosen(employeeIds, "employee")) {
             Employee person = employees.findById(id)
@@ -257,7 +322,7 @@ public class ReportService {
         // department's year while it was looking for the name that did not belong.
         List<EmployeeRecord> records = new ArrayList<>();
         for (Employee person : named) {
-            records.add(toRecord(person, casual, year));
+            records.add(toRecord(person, kinds, year));
         }
         List<String> quoted = records.stream().map(EmployeeRecord::name).toList();
         audit.record(AuditAction.LEAVE_RECORD_PRINTED, "EMPLOYEE",
@@ -381,19 +446,17 @@ public class ReportService {
     }
 
     /**
-     * One person's year as the sheet states it. The three balance figures come
-     * from the same year's balance row the staff summary reads, and an employee
-     * with no row yet is still shown the allowance they are entitled to rather
-     * than nothing; the lines come from the same overlap filter the lists use,
-     * so a request that starts in December and ends in January is on both
-     * years' records instead of missing from one.
+     * One person's year as the sheet states it: a line of figures for every kind
+     * of leave they have a figure for or asked for that year, then one line per
+     * request naming the kind it asks for.
+     *
+     * <p>The figures come from the same balance rows the staff summary reads, and
+     * a kind with no row yet is still shown the allowance it grants rather than
+     * nothing; the requests come from the same overlap filter the lists use, so a
+     * request that starts in December and ends in January is on both years'
+     * records instead of missing from one.
      */
-    private EmployeeRecord toRecord(Employee employee, LeaveType casual, int year) {
-        LeaveBalance balance = balances.findByEmployeeIdAndLeaveTypeIdAndYear(
-                employee.getId(), casual.getId(), year).orElse(null);
-        int allocated = balance == null ? casual.getAnnualAllowance() : balance.getAllocated();
-        int used = balance == null ? 0 : balance.getUsed();
-
+    private EmployeeRecord toRecord(Employee employee, List<LeaveType> kinds, int year) {
         Specification<LeaveApplication> query =
                 LeaveApplicationSpecifications.employee(employee.getId())
                         .and(LeaveApplicationSpecifications.filter(new LeaveFilter(
@@ -401,25 +464,46 @@ public class ReportService {
         // Every line, not the screen's ceiling: a sheet that quietly stopped
         // short would leave days off the paper somebody signs.
         List<EmployeeRecord.Entry> entries = new ArrayList<>();
+        Set<Long> askedKinds = new HashSet<>();
         for (int page = 0;; page++) {
-            List<EmployeeRecord.Entry> chunk = applications.findAll(query,
-                    PageRequest.of(page, EXPORT_PAGE, ENTRY_ORDER)).stream()
-                    .map(ReportService::toEntry)
-                    .toList();
-            entries.addAll(chunk);
+            List<LeaveApplication> chunk = applications.findAll(query,
+                    PageRequest.of(page, EXPORT_PAGE, ENTRY_ORDER)).getContent();
+            for (LeaveApplication application : chunk) {
+                entries.add(toEntry(application));
+                askedKinds.add(application.getLeaveType().getId());
+            }
             if (chunk.size() < EXPORT_PAGE) {
-                return new EmployeeRecord(employee.getEmployeeNo(), employee.getFullName(),
-                        employee.getDesignation(), employee.getDepartment().getName(), year,
-                        allocated, used, entries);
+                break;
             }
         }
+
+        Map<Long, LeaveBalance> rowOfKind = new HashMap<>();
+        for (LeaveBalance row : balances.findByEmployeeIdAndYear(employee.getId(), year)) {
+            rowOfKind.put(row.getLeaveType().getId(), row);
+        }
+        List<EmployeeRecord.Balance> lines = new ArrayList<>();
+        for (LeaveType kind : kinds) {
+            LeaveBalance row = rowOfKind.get(kind.getId());
+            if (row == null && !askedKinds.contains(kind.getId()) && !kind.isActive()) {
+                // A kind the office has closed and nobody asked for that year has
+                // no figure of this person's to state.
+                continue;
+            }
+            lines.add(new EmployeeRecord.Balance(kind.getName(),
+                    row == null ? kind.getAnnualAllowance() : row.getAllocated(),
+                    row == null ? 0 : row.getUsed()));
+        }
+        return new EmployeeRecord(employee.getEmployeeNo(), employee.getFullName(),
+                employee.getDesignation(), employee.getDepartment().getName(), year,
+                List.copyOf(lines), List.copyOf(entries));
     }
 
     private static EmployeeRecord.Entry toEntry(LeaveApplication application) {
         ZoneId zone = ZoneId.systemDefault();
-        return new EmployeeRecord.Entry(referenceOf(application), application.getStartDate(),
-                application.getEndDate(), application.getDays(), application.getStatus(),
-                application.isCompensated(), application.getDecidedAt() == null ? null
+        return new EmployeeRecord.Entry(referenceOf(application), application.getLeaveType().getName(),
+                application.getStartDate(), application.getEndDate(), application.getDays(),
+                application.getStatus(), application.isCompensated(),
+                application.getDecidedAt() == null ? null
                         : application.getDecidedAt().atZone(zone).toLocalDate());
     }
 
@@ -456,14 +540,13 @@ public class ReportService {
      * day that is a weekend or a holiday is marked as that even when a request
      * spans it, because the day counter never charged those days either.
      */
-    private AttendanceSheet buildSheet(Long scope, int year, int month) {
+    private AttendanceSheet buildSheet(Long scope, int year, int month, LeaveType kind) {
         checkYear(year);
         if (month < 1 || month > 12) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Enter a month between 1 and 12.");
         }
         LocalDate first = LocalDate.of(year, month, 1);
         LocalDate last = first.plusMonths(1).minusDays(1);
-        LeaveType casual = casualType();
         Set<LocalDate> holidays = new HashSet<>(calendar.findDatesBetween(first, last));
         List<AttendanceRow> rows = new ArrayList<>();
 
@@ -478,8 +561,7 @@ public class ReportService {
         }
         Map<Long, Integer> allocatedByEmployee = new HashMap<>();
         Map<Long, Integer> usedByEmployee = new HashMap<>();
-        for (LeaveBalanceRepository.YearBalance balance
-                : balances.findAllForYear(casual.getId(), year, scope)) {
+        for (LeaveBalanceRepository.YearBalance balance : balances.findAllForYear(kind.getId(), year, scope)) {
             allocatedByEmployee.put(balance.getEmployeeId(), balance.getAllocated());
             usedByEmployee.put(balance.getEmployeeId(), balance.getUsed());
         }
@@ -500,13 +582,14 @@ public class ReportService {
                     approved++;
                 }
             }
-            int allocated = allocatedByEmployee.getOrDefault(employee.getId(), casual.getAnnualAllowance());
+            int allocated = allocatedByEmployee.getOrDefault(employee.getId(), kind.getAnnualAllowance());
             int used = usedByEmployee.getOrDefault(employee.getId(), 0);
             rows.add(new AttendanceRow(employee.getEmployeeNo(), employee.getFullName(),
                     employee.getDepartment().getName(), employee.getDesignation(), List.copyOf(marks),
                     approved, waiting, allocated, used, allocated - used));
         }
-        return new AttendanceSheet(year, month, first, last, List.copyOf(rows));
+        return new AttendanceSheet(year, month, first, last, kind.getCode(), kind.getName(),
+                List.copyOf(rows));
     }
 
     /**
@@ -538,13 +621,20 @@ public class ReportService {
         return approved != null ? approved : waiting ? AttendanceSheet.WAITING : "";
     }
 
-    /** The day numbers of the month, between the name of the employee and the totals. */
+    /**
+     * The day numbers of the month, between the name of the employee and the
+     * totals. The two day counts are of every kind of leave and the three
+     * balance figures are of one, so each column says which of the two it is.
+     */
     private static List<String> sheetHeadings(AttendanceSheet sheet) {
         List<String> headings = new ArrayList<>(List.of("Staff No", "Name", "Department", "Designation"));
         for (int day = 1; day <= sheet.days(); day++) {
             headings.add(String.valueOf(day));
         }
-        headings.addAll(List.of("Approved Days", "Waiting Days", "Granted", "Used", "Left"));
+        String all = " (every kind)";
+        String one = " (" + sheet.balanceTypeName() + ")";
+        headings.addAll(List.of("Approved Days" + all, "Waiting Days" + all,
+                "Granted" + one, "Used" + one, "Left" + one));
         return headings;
     }
 
@@ -585,15 +675,14 @@ public class ReportService {
         }
     }
 
-    private List<StaffSummaryRow> buildSummary(Long scope, int year) {
+    private List<StaffSummaryRow> buildSummary(Long scope, int year, LeaveType kind) {
         checkYear(year);
-        LeaveType casual = casualType();
         List<Employee> staff = activeStaff(scope);
 
         Map<Long, Integer> allocatedByEmployee = new HashMap<>();
         Map<Long, Integer> usedByEmployee = new HashMap<>();
         for (LeaveBalanceRepository.YearBalance balance
-                : balances.findAllForYear(casual.getId(), year, scope)) {
+                : balances.findAllForYear(kind.getId(), year, scope)) {
             allocatedByEmployee.put(balance.getEmployeeId(), balance.getAllocated());
             usedByEmployee.put(balance.getEmployeeId(), balance.getUsed());
         }
@@ -620,7 +709,7 @@ public class ReportService {
             // An employee whose first request has not been approved yet has no
             // balance row; the allowance they are entitled to is still theirs,
             // so the sheet shows it rather than leaving them out.
-            int allocated = allocatedByEmployee.getOrDefault(employee.getId(), casual.getAnnualAllowance());
+            int allocated = allocatedByEmployee.getOrDefault(employee.getId(), kind.getAnnualAllowance());
             int used = usedByEmployee.getOrDefault(employee.getId(), 0);
             rows.add(new StaffSummaryRow(employee.getId(), employee.getEmployeeNo(), employee.getFullName(),
                     employee.getDepartment().getName(), employee.getDesignation(), year, allocated, used,
@@ -682,10 +771,21 @@ public class ReportService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED));
     }
 
-    private LeaveType casualType() {
-        return types.findByCodeAndActiveTrue(LeaveType.CASUAL)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
-                        "The casual leave type is not configured."));
+    /**
+     * The kind of leave a report's balance columns add up. Nothing named is
+     * casual leave, the kind every sheet has shown since the pilot began.
+     *
+     * <p>A closed kind is still read, unlike the kind a new request is checked
+     * against: a report speaks of the year that was spent, not of what the
+     * office would choose today. The code is never repeated back in the refusal,
+     * because it is what somebody typed.
+     */
+    private LeaveType reportType(String code) {
+        String wanted = code == null || code.isBlank()
+                ? LeaveType.CASUAL : code.trim().toUpperCase(Locale.ROOT);
+        return types.findByCode(wanted).orElseThrow(() -> new ResponseStatusException(
+                HttpStatus.BAD_REQUEST,
+                "That is not a kind of leave this platform has. Leave the box empty for casual leave."));
     }
 
     private static boolean hasRole(AppUser user, String roleCode) {

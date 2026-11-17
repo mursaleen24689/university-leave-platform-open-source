@@ -79,7 +79,14 @@ class LeaveServiceTest {
         when(type.getCode()).thenReturn(LeaveType.CASUAL);
         when(type.getName()).thenReturn("Casual Leave");
         when(type.getAnnualAllowance()).thenReturn(25);
+        // Casual leave is the one type with no spell limit, no required document
+        // and compensatory approval offered, as the seeded row has it. A mock
+        // answers an Integer with zero, and zero would read as a limit of none.
+        when(type.getMaxContinuousDays()).thenReturn(null);
+        when(type.isDocumentRequired()).thenReturn(false);
+        when(type.allowsCompensatory()).thenReturn(true);
         when(types.findByCodeAndActiveTrue(LeaveType.CASUAL)).thenReturn(Optional.of(type));
+        when(types.findByActiveTrueOrderByCodeAsc()).thenReturn(List.of(type));
         when(holidays.findDatesBetween(any(), any())).thenReturn(List.of());
         when(applications.save(any())).thenAnswer(call -> {
             LeaveApplication saved = call.getArgument(0);
@@ -98,7 +105,7 @@ class LeaveServiceTest {
         signIn("EMPLOYEE");
 
         LeaveApplicationResponse response =
-                service.submit(USERNAME, new SubmitLeaveRequest(MONDAY, WEDNESDAY, "Family event"));
+                service.submit(USERNAME, casual(MONDAY, WEDNESDAY, "Family event"));
 
         ArgumentCaptor<LeaveApplication> saved = ArgumentCaptor.forClass(LeaveApplication.class);
         verify(applications).save(saved.capture());
@@ -116,7 +123,7 @@ class LeaveServiceTest {
         signIn("HOD");
 
         LeaveApplicationResponse response =
-                service.submit(USERNAME, new SubmitLeaveRequest(MONDAY, WEDNESDAY, "Family event"));
+                service.submit(USERNAME, casual(MONDAY, WEDNESDAY, "Family event"));
 
         assertThat(response.status()).isEqualTo(LeaveStatus.PENDING);
         ArgumentCaptor<LeaveApplication> saved = ArgumentCaptor.forClass(LeaveApplication.class);
@@ -129,7 +136,7 @@ class LeaveServiceTest {
         signIn("EMPLOYEE");
 
         LeaveApplicationResponse response =
-                service.submit(USERNAME, new SubmitLeaveRequest(MONDAY, WEDNESDAY, "Family event"));
+                service.submit(USERNAME, casual(MONDAY, WEDNESDAY, "Family event"));
 
         assertThat(response.status()).isEqualTo(LeaveStatus.PENDING);
     }
@@ -140,7 +147,7 @@ class LeaveServiceTest {
         signIn("EMPLOYEE");
 
         LeaveApplicationResponse response =
-                service.submit(USERNAME, new SubmitLeaveRequest(MONDAY, WEDNESDAY, null));
+                service.submit(USERNAME, casual(MONDAY, WEDNESDAY, null));
 
         assertThat(response.days()).isEqualTo(2);
     }
@@ -150,7 +157,7 @@ class LeaveServiceTest {
         when(holidays.findDatesBetween(MONDAY, TUESDAY)).thenReturn(List.of(MONDAY, TUESDAY));
         signIn("EMPLOYEE");
 
-        assertThatThrownBy(() -> service.submit(USERNAME, new SubmitLeaveRequest(MONDAY, TUESDAY, null)))
+        assertThatThrownBy(() -> service.submit(USERNAME, casual(MONDAY, TUESDAY, null)))
                 .isInstanceOf(LeaveRuleException.class)
                 .hasMessageContaining("public holidays");
         verify(applications, never()).save(any());
@@ -162,7 +169,7 @@ class LeaveServiceTest {
                 .thenReturn(true);
         signIn("EMPLOYEE");
 
-        assertThatThrownBy(() -> service.submit(USERNAME, new SubmitLeaveRequest(MONDAY, WEDNESDAY, null)))
+        assertThatThrownBy(() -> service.submit(USERNAME, casual(MONDAY, WEDNESDAY, null)))
                 .isInstanceOf(LeaveRuleException.class)
                 .hasMessageContaining("overlaps");
         verify(applications, never()).save(any());
@@ -172,7 +179,7 @@ class LeaveServiceTest {
     void endDateBeforeStartDateIsRefused() {
         signIn("EMPLOYEE");
 
-        assertThatThrownBy(() -> service.submit(USERNAME, new SubmitLeaveRequest(WEDNESDAY, MONDAY, null)))
+        assertThatThrownBy(() -> service.submit(USERNAME, casual(WEDNESDAY, MONDAY, null)))
                 .isInstanceOf(LeaveRuleException.class)
                 .hasMessageContaining("end date");
     }
@@ -181,7 +188,7 @@ class LeaveServiceTest {
     void leaveThatCrossesIntoTheNextYearIsRefusedWithTheTwoDatesToApplyFor() {
         signIn("EMPLOYEE");
 
-        assertThatThrownBy(() -> service.submit(USERNAME, new SubmitLeaveRequest(
+        assertThatThrownBy(() -> service.submit(USERNAME, casual(
                 LocalDate.of(2026, 12, 28), LocalDate.of(2027, 1, 4), "New year")))
                 .isInstanceOf(LeaveRuleException.class)
                 .hasMessageContaining("2027")
@@ -196,7 +203,7 @@ class LeaveServiceTest {
     void aRequestThatEndsOnTheLastDayOfTheYearIsStillOneRequest() {
         signIn("EMPLOYEE");
 
-        LeaveApplicationResponse response = service.submit(USERNAME, new SubmitLeaveRequest(
+        LeaveApplicationResponse response = service.submit(USERNAME, casual(
                 LocalDate.of(2026, 12, 28), LocalDate.of(2026, 12, 31), null));
 
         assertThat(response.days()).isEqualTo(4);
@@ -206,7 +213,7 @@ class LeaveServiceTest {
     void aRequestThatStartsOnTheFirstDayOfTheYearIsStillOneRequest() {
         signIn("EMPLOYEE");
 
-        LeaveApplicationResponse response = service.submit(USERNAME, new SubmitLeaveRequest(
+        LeaveApplicationResponse response = service.submit(USERNAME, casual(
                 LocalDate.of(2027, 1, 1), LocalDate.of(2027, 1, 4), null));
 
         assertThat(response.days()).isEqualTo(4);
@@ -458,11 +465,138 @@ class LeaveServiceTest {
                 LocalDate.now().getYear())).thenReturn(Optional.empty());
         signIn("EMPLOYEE");
 
-        LeaveBalanceResponse response = service.balance(USERNAME);
+        List<LeaveBalanceResponse> standing = service.balances(USERNAME);
 
-        assertThat(response.allocated()).isEqualTo(25);
-        assertThat(response.used()).isZero();
-        assertThat(response.remaining()).isEqualTo(25);
+        assertThat(standing).hasSize(1);
+        assertThat(standing.get(0).leaveTypeCode()).isEqualTo(LeaveType.CASUAL);
+        assertThat(standing.get(0).allocated()).isEqualTo(25);
+        assertThat(standing.get(0).used()).isZero();
+        assertThat(standing.get(0).remaining()).isEqualTo(25);
+    }
+
+    @Test
+    void everyOpenTypeIsOfferedEvenBeforeItsFirstRequest() {
+        LeaveType medical = leaveType("ML", "Medical Leave", 30, 10, true);
+        when(types.findByActiveTrueOrderByCodeAsc()).thenReturn(List.of(type, medical));
+        signIn("EMPLOYEE");
+
+        List<LeaveBalanceResponse> standing = service.balances(USERNAME);
+
+        // A kind of leave the person has not used yet is still a choice they have;
+        // leaving it out would read as "this does not exist here".
+        assertThat(standing).extracting(LeaveBalanceResponse::leaveTypeCode)
+                .containsExactly(LeaveType.CASUAL, "ML");
+        assertThat(standing.get(1).allocated()).isEqualTo(30);
+        assertThat(standing.get(1).remaining()).isEqualTo(30);
+        assertThat(standing.get(1).maxContinuousDays()).isEqualTo(10);
+        assertThat(standing.get(1).documentRequired()).isTrue();
+    }
+
+    @Test
+    void aSpellLongerThanTheTypeAllowsIsRefusedWithItsOwnLimit() {
+        LeaveType medical = leaveType("ML", "Medical Leave", 30, 2, false);
+        when(types.findByCodeAndActiveTrue("ML")).thenReturn(Optional.of(medical));
+        signIn("EMPLOYEE");
+
+        assertThatThrownBy(() -> service.submit(USERNAME,
+                new SubmitLeaveRequest("ML", MONDAY, WEDNESDAY, "Fever", null)))
+                .isInstanceOf(LeaveRuleException.class)
+                .hasMessageContaining("Medical Leave")
+                .hasMessageContaining("more than 2 day(s)")
+                .hasMessageContaining("covers 3");
+        verify(applications, never()).save(any());
+    }
+
+    @Test
+    void aTypeThatAsksForADocumentRefusesARequestWithoutOne() {
+        LeaveType medical = leaveType("ML", "Medical Leave", 30, null, true);
+        when(types.findByCodeAndActiveTrue("ML")).thenReturn(Optional.of(medical));
+        signIn("EMPLOYEE");
+
+        assertThatThrownBy(() -> service.submit(USERNAME,
+                new SubmitLeaveRequest("ML", MONDAY, WEDNESDAY, "Fever", "   ")))
+                .isInstanceOf(LeaveRuleException.class)
+                .hasMessageContaining("Medical Leave needs the supporting document");
+        verify(applications, never()).save(any());
+    }
+
+    @Test
+    void theDocumentQuotedOnARequestIsKeptTrimmed() {
+        signIn("EMPLOYEE");
+
+        service.submit(USERNAME, new SubmitLeaveRequest(
+                LeaveType.CASUAL, MONDAY, WEDNESDAY, "Family event", "  sanction 441 of 2026  "));
+
+        ArgumentCaptor<LeaveApplication> saved = ArgumentCaptor.forClass(LeaveApplication.class);
+        verify(applications).save(saved.capture());
+        // Volunteered for a type that does not ask is still kept: what the person
+        // filed their request on belongs to the record.
+        assertThat(saved.getValue().getDocumentReference()).isEqualTo("sanction 441 of 2026");
+    }
+
+    @Test
+    void aTypeThatIsNotOpenIsRefusedAsThoughItDidNotExist() {
+        signIn("EMPLOYEE");
+
+        assertThatThrownBy(() -> service.submit(USERNAME,
+                new SubmitLeaveRequest("ANNUAL", MONDAY, WEDNESDAY, "Summer", null)))
+                .isInstanceOf(LeaveRuleException.class)
+                .hasMessageContaining("no open kind of leave called ANNUAL");
+        verify(applications, never()).save(any());
+    }
+
+    @Test
+    void aTypeChosenInLowerCaseStillMeansTheSameType() {
+        signIn("EMPLOYEE");
+
+        LeaveApplicationResponse response = service.submit(USERNAME,
+                new SubmitLeaveRequest("cl", MONDAY, WEDNESDAY, "Family event", null));
+
+        assertThat(response.leaveTypeCode()).isEqualTo(LeaveType.CASUAL);
+    }
+
+    @Test
+    void aRequestWithNoTypeChosenIsRefused() {
+        signIn("EMPLOYEE");
+
+        assertThatThrownBy(() -> service.submit(USERNAME,
+                new SubmitLeaveRequest("  ", MONDAY, WEDNESDAY, "Family event", null)))
+                .isInstanceOf(LeaveRuleException.class)
+                .hasMessageContaining("Choose the kind of leave");
+    }
+
+    @Test
+    void aTypeThatIsNotEarnedBackCannotBeApprovedThatWay() {
+        LeaveType study = leaveType("SL", "Study Leave", 10, null, false);
+        when(study.allowsCompensatory()).thenReturn(false);
+        LeaveApplication application = new LeaveApplication(employee, study, MONDAY, WEDNESDAY, 3,
+                "x", LeaveStatus.PENDING, null);
+        when(applications.findByIdForUpdate(7L)).thenReturn(Optional.of(application));
+        signIn("HOD");
+
+        assertThatThrownBy(() -> service.decide(USERNAME, 7L, true, true, "Conference duty"))
+                .isInstanceOf(LeaveRuleException.class)
+                .hasMessageContaining("Study Leave cannot be granted as compensatory leave");
+        assertThat(application.getStatus()).isEqualTo(LeaveStatus.PENDING);
+    }
+
+    /** A type as the configuration table would hold it; only the numbers change. */
+    private LeaveType leaveType(String code, String name, int allowance, Integer longest,
+            boolean documentRequired) {
+        LeaveType other = mock(LeaveType.class);
+        when(other.getId()).thenReturn(9L);
+        when(other.getCode()).thenReturn(code);
+        when(other.getName()).thenReturn(name);
+        when(other.getAnnualAllowance()).thenReturn(allowance);
+        when(other.getMaxContinuousDays()).thenReturn(longest);
+        when(other.isDocumentRequired()).thenReturn(documentRequired);
+        when(other.allowsCompensatory()).thenReturn(true);
+        return other;
+    }
+
+    /** A request of the one type that sets no spell limit and asks for no document. */
+    private static SubmitLeaveRequest casual(LocalDate from, LocalDate to, String reason) {
+        return new SubmitLeaveRequest(LeaveType.CASUAL, from, to, reason, null);
     }
 
     @Test

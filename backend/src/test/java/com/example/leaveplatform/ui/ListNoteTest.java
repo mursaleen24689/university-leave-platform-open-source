@@ -63,7 +63,7 @@ class ListNoteTest {
     @Test
     void theAttendanceLineNamesTheMonthAndNeverSpeaksOfACutOff() {
         AttendanceSheet sheet = new AttendanceSheet(2026, 11, LocalDate.of(2026, 11, 1),
-                LocalDate.of(2026, 11, 30), List.of());
+                LocalDate.of(2026, 11, 30), "CL", "Casual Leave", List.of());
 
         assertThat(ListNote.ofSheet(1, sheet)).isEqualTo("1 employee for November 2026.");
         assertThat(ListNote.ofSheet(412, sheet)).isEqualTo("412 employees for November 2026.");

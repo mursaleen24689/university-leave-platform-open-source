@@ -23,7 +23,7 @@ class LeaveDayCounterTest {
     }
 
     @Test
-    void countsWeekendsTheWayClmsDoes() {
+    void countsWeekendsAsLeaveDaysToo() {
         assertThat(LeaveDayCounter.countInclusive(MONDAY, SUNDAY, Set.of())).isEqualTo(7);
     }
 

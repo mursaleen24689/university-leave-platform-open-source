@@ -24,6 +24,7 @@ import org.springframework.web.server.ResponseStatusException;
 import com.example.leaveplatform.identity.AppRole;
 import com.example.leaveplatform.leave.LeaveFilter;
 import com.example.leaveplatform.leave.LeaveRuleException;
+import com.example.leaveplatform.leave.LeaveType;
 import com.example.leaveplatform.notification.NotificationService;
 import com.example.leaveplatform.organization.DepartmentResponse;
 import com.example.leaveplatform.organization.DepartmentService;
@@ -46,6 +47,13 @@ import com.example.leaveplatform.reporting.StaffSummaryRow;
  * <p>The sheet marks only what the platform holds: approved leave, a request
  * waiting for a decision, a weekend and a holiday. An empty day is left empty
  * rather than read as present, because nothing here records attendance.
+ *
+ * <p>The granted, used and left figures of the summary and of the sheet are one
+ * kind of leave's, named in the column and chosen in the box beside the year;
+ * the day marks and the day counts are of every kind. A column that says
+ * "Granted" while a second kind of leave goes uncounted understates a
+ * department's year in a way no reader can see, which is why the screen says
+ * which figures it is showing.
  */
 @Route("reports")
 @PageTitle("Reports - University Leave Platform")
@@ -68,6 +76,7 @@ public class ReportsView extends VerticalLayout {
             new Button("Print the application forms for the rows ticked below");
 
     private final IntegerField year = new IntegerField("Year");
+    private final ComboBox<ReportService.ReportType> typeChoice = new ComboBox<>("Kind of leave");
     private final Paragraph summaryNote = new Paragraph();
     private final Grid<StaffSummaryRow> summaryGrid = new Grid<>(StaffSummaryRow.class, false);
     private final Anchor summaryDownload = newAnchor("Download the summary as a spreadsheet file");
@@ -100,6 +109,21 @@ public class ReportsView extends VerticalLayout {
         year.setValue(LocalDate.now().getYear());
         year.setHelperText("The summary and the attendance sheet are built for this year.");
         year.addValueChangeListener(event -> refresh());
+
+        // A box for the balance figures of both reports, next to the year that
+        // serves them both: a column that says "Granted" while a second kind of
+        // leave goes uncounted is the mistake a reader cannot see, so the screen
+        // says which kind it adds up and lets the office ask for another. It
+        // opens on casual leave, the kind every sheet has shown, and has no clear
+        // button: a box that can be empty would leave the columns unnamed.
+        List<ReportService.ReportType> kinds = reports.reportTypes(username());
+        typeChoice.setItemLabelGenerator(ReportsView::typeName);
+        typeChoice.setItems(kinds);
+        kinds.stream().filter(kind -> LeaveType.CASUAL.equals(kind.code()))
+                .findFirst().ifPresent(typeChoice::setValue);
+        typeChoice.setHelperText("The granted, used and left figures of the summary and the "
+                + "attendance sheet are this kind of leave. The day counts cover every kind.");
+        typeChoice.addValueChangeListener(event -> refresh());
 
         monthChoice.setItemLabelGenerator(ReportsView::monthName);
         monthChoice.setItems(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12);
@@ -142,19 +166,24 @@ public class ReportsView extends VerticalLayout {
         summaryGrid.addColumn(StaffSummaryRow::employeeName).setHeader("Name").setAutoWidth(true);
         summaryGrid.addColumn(StaffSummaryRow::department).setHeader("Department").setAutoWidth(true);
         summaryGrid.addColumn(StaffSummaryRow::designation).setHeader("Designation").setAutoWidth(true);
-        summaryGrid.addColumn(StaffSummaryRow::allocated).setHeader("Granted").setAutoWidth(true);
-        summaryGrid.addColumn(StaffSummaryRow::used).setHeader("Used").setAutoWidth(true);
-        summaryGrid.addColumn(StaffSummaryRow::remaining).setHeader("Left").setAutoWidth(true);
-        summaryGrid.addColumn(StaffSummaryRow::approvedDays).setHeader("Approved Days").setAutoWidth(true);
-        summaryGrid.addColumn(StaffSummaryRow::waitingDays).setHeader("Waiting Days").setAutoWidth(true);
-        summaryGrid.addColumn(StaffSummaryRow::requests).setHeader("Requests").setAutoWidth(true);
+        summaryGrid.addColumn(StaffSummaryRow::allocated).setHeader("Granted").setKey("granted")
+                .setAutoWidth(true);
+        summaryGrid.addColumn(StaffSummaryRow::used).setHeader("Used").setKey("used").setAutoWidth(true);
+        summaryGrid.addColumn(StaffSummaryRow::remaining).setHeader("Left").setKey("left")
+                .setAutoWidth(true);
+        summaryGrid.addColumn(StaffSummaryRow::approvedDays).setHeader("Approved Days (every kind)")
+                .setAutoWidth(true);
+        summaryGrid.addColumn(StaffSummaryRow::waitingDays).setHeader("Waiting Days (every kind)")
+                .setAutoWidth(true);
+        summaryGrid.addColumn(StaffSummaryRow::requests).setHeader("Requests (every kind)")
+                .setAutoWidth(true);
         Grids.scrollable(summaryGrid);
 
         VerticalLayout content = new VerticalLayout(
                 new H2("Reports"), scopeLine, Rows.wrap(departmentChoice),
                 new H3("Leave register"), registerFilters, registerNote, registerGrid,
                 Rows.wrap(registerDownload), Rows.wrap(printForms),
-                new H3("Staff summary"), Rows.wrap(year), summaryNote, summaryGrid,
+                new H3("Staff summary"), Rows.wrap(year, typeChoice), summaryNote, summaryGrid,
                 Rows.wrap(summaryDownload), Rows.wrap(printRecords),
                 new H3("Monthly attendance sheet"), Rows.wrap(monthChoice), attendanceNote,
                 attendanceLegend, attendanceGrid, Rows.wrap(attendanceDownload),
@@ -196,36 +225,39 @@ public class ReportsView extends VerticalLayout {
             registerDownload.setHref(registerHref(chosen, filter));
 
             int yearValue = year.getValue() == null ? LocalDate.now().getYear() : year.getValue();
-            List<StaffSummaryRow> staff = reports.staffSummary(username(), chosen, yearValue);
+            String typeCode = typeChoice.getValue() == null ? null : typeChoice.getValue().code();
+            applySummaryHeadings(balanceTypeName());
+            List<StaffSummaryRow> staff = reports.staffSummary(username(), chosen, yearValue, typeCode);
             summaryGrid.setItems(staff);
             summaryNote.setText(ListNote.ofSummary(staff.size(), yearValue));
             summaryNote.setVisible(!staff.isEmpty());
             Grids.emptyText(summaryGrid, "No active employee is recorded" + where + ".");
-            summaryDownload.setHref(summaryHref(chosen, yearValue));
+            summaryDownload.setHref(summaryHref(chosen, yearValue, typeCode));
 
             int monthValue = monthChoice.getValue() == null
                     ? LocalDate.now().getMonthValue() : monthChoice.getValue();
             AttendanceSheet sheet =
-                    reports.attendanceSheet(username(), chosen, yearValue, monthValue);
+                    reports.attendanceSheet(username(), chosen, yearValue, monthValue, typeCode);
             buildSheetColumns(sheet);
             attendanceGrid.setItems(sheet.rows());
             attendanceNote.setText(ListNote.ofSheet(sheet.rows().size(), sheet));
             attendanceNote.setVisible(!sheet.rows().isEmpty());
             attendanceLegend.setText(sheet.legend());
             Grids.emptyText(attendanceGrid, "No active employee is recorded" + where + ".");
-            attendanceDownload.setHref(attendanceHref(chosen, yearValue, monthValue));
+            attendanceDownload.setHref(attendanceHref(chosen, yearValue, monthValue, typeCode));
         } catch (ResponseStatusException | LeaveRuleException exception) {
             Feedback.error(exception);
         }
     }
 
     /**
-     * The day columns belong to the month, so they are rebuilt when the month
-     * changes and left alone otherwise: a person who has scrolled the sheet does
-     * not lose their place every time the screen refreshes.
+     * The day columns belong to the month and the balance columns to the kind of
+     * leave, so they are rebuilt when either changes and left alone otherwise: a
+     * person who has scrolled the sheet does not lose their place every time the
+     * screen refreshes.
      */
     private void buildSheetColumns(AttendanceSheet sheet) {
-        String monthKey = sheet.year() + "-" + sheet.month();
+        String monthKey = sheet.year() + "-" + sheet.month() + "-" + sheet.balanceTypeCode();
         if (monthKey.equals(sheetColumns)) {
             return;
         }
@@ -240,12 +272,41 @@ public class ReportsView extends VerticalLayout {
             attendanceGrid.addColumn(row -> row.marks().get(mark)).setHeader(String.valueOf(day))
                     .setAutoWidth(true);
         }
-        attendanceGrid.addColumn(AttendanceRow::approvedDays).setHeader("Approved Days").setAutoWidth(true);
-        attendanceGrid.addColumn(AttendanceRow::waitingDays).setHeader("Waiting Days").setAutoWidth(true);
-        attendanceGrid.addColumn(AttendanceRow::allocated).setHeader("Granted").setAutoWidth(true);
-        attendanceGrid.addColumn(AttendanceRow::used).setHeader("Used").setAutoWidth(true);
-        attendanceGrid.addColumn(AttendanceRow::remaining).setHeader("Left").setAutoWidth(true);
+        String all = " (every kind)";
+        String one = " (" + sheet.balanceTypeName() + ")";
+        attendanceGrid.addColumn(AttendanceRow::approvedDays)
+                .setHeader("Approved Days" + all).setAutoWidth(true);
+        attendanceGrid.addColumn(AttendanceRow::waitingDays)
+                .setHeader("Waiting Days" + all).setAutoWidth(true);
+        attendanceGrid.addColumn(AttendanceRow::allocated).setHeader("Granted" + one).setAutoWidth(true);
+        attendanceGrid.addColumn(AttendanceRow::used).setHeader("Used" + one).setAutoWidth(true);
+        attendanceGrid.addColumn(AttendanceRow::remaining).setHeader("Left" + one).setAutoWidth(true);
         Grids.scrollable(attendanceGrid);
+    }
+
+    /** The summary's three balance figures name the kind of leave they add up. */
+    private void applySummaryHeadings(String typeName) {
+        String label = " (" + typeName + ")";
+        summaryGrid.getColumnByKey("granted").setHeader("Granted" + label);
+        summaryGrid.getColumnByKey("used").setHeader("Used" + label);
+        summaryGrid.getColumnByKey("left").setHeader("Left" + label);
+    }
+
+    /**
+     * The kind the balance columns state. The box opens on casual leave and has
+     * no clear button, so what a person reads beside the figures is what the
+     * service added up for them, on the screen and in the file alike.
+     */
+    private String balanceTypeName() {
+        return typeChoice.getValue() == null ? "Casual Leave" : typeChoice.getValue().name();
+    }
+
+    /** Casual Leave, or Study Leave (closed): a closed kind still has figures. */
+    static String typeName(ReportService.ReportType type) {
+        if (type == null) {
+            return "";
+        }
+        return type.active() ? type.name() : type.name() + " (closed)";
     }
 
     /**
@@ -333,19 +394,37 @@ public class ReportsView extends VerticalLayout {
         return "/api/v1/reports/register/csv?" + String.join("&", parts);
     }
 
-    /** The address of the staff summary file. An HOD never has a department in it. */
-    static String summaryHref(Long departmentId, int yearValue) {
+    /**
+     * The address of the staff summary file. An HOD never has a department in it,
+     * and a sheet read for casual leave asks with no kind at all: that is the
+     * server's own default, and the same figure the headings above the list name.
+     */
+    static String summaryHref(Long departmentId, int yearValue, String leaveTypeCode) {
         List<String> parts = params(departmentId);
         parts.add("year=" + yearValue);
+        addType(parts, leaveTypeCode);
         return "/api/v1/reports/staff-summary/csv?" + String.join("&", parts);
     }
 
     /** The address of the attendance file for one month. */
-    static String attendanceHref(Long departmentId, int yearValue, int month) {
+    static String attendanceHref(Long departmentId, int yearValue, int month, String leaveTypeCode) {
         List<String> parts = params(departmentId);
         parts.add("year=" + yearValue);
         parts.add("month=" + month);
+        addType(parts, leaveTypeCode);
         return "/api/v1/reports/attendance/csv?" + String.join("&", parts);
+    }
+
+    /**
+     * The chosen kind of leave, left out when it is the default the server
+     * applies anyway. A code is one of the shape the office types into Leave
+     * setup - capitals, digits and hyphens - never free text, so it needs no
+     * escaping here.
+     */
+    private static void addType(List<String> parts, String leaveTypeCode) {
+        if (leaveTypeCode != null && !leaveTypeCode.isBlank() && !LeaveType.CASUAL.equals(leaveTypeCode)) {
+            parts.add("leaveType=" + leaveTypeCode);
+        }
     }
 
     /**

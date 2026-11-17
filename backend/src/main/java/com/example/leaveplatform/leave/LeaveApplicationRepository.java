@@ -42,6 +42,13 @@ public interface LeaveApplicationRepository extends JpaRepository<LeaveApplicati
     Optional<LeaveApplication> findByReference(String reference);
 
     /**
+     * Requests of one kind, whatever was decided about each of them. The office
+     * closing a type is shown this figure, because a closed type keeps its
+     * history on the register - which is why there is no delete here.
+     */
+    long countByLeaveTypeId(Long leaveTypeId);
+
+    /**
      * Days and requests counted per employee and status, for the staff summary.
      * The names are read as properties by Spring Data, so they keep the
      * {@code get} spelling a bean reader expects.

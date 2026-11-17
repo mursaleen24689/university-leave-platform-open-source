@@ -41,6 +41,7 @@ import com.example.leaveplatform.leave.LeaveApplicationRepository;
 import com.example.leaveplatform.leave.LeaveBalance;
 import com.example.leaveplatform.leave.LeaveBalanceRepository;
 import com.example.leaveplatform.leave.LeaveFilter;
+import com.example.leaveplatform.leave.LeaveRuleException;
 import com.example.leaveplatform.leave.LeaveStatus;
 import com.example.leaveplatform.leave.LeaveType;
 import com.example.leaveplatform.leave.LeaveTypeRepository;
@@ -91,7 +92,11 @@ class ReportServiceTest {
         when(casual.getCode()).thenReturn(LeaveType.CASUAL);
         when(casual.getName()).thenReturn("Casual Leave");
         when(casual.getAnnualAllowance()).thenReturn(8);
-        when(types.findByCodeAndActiveTrue(LeaveType.CASUAL)).thenReturn(Optional.of(casual));
+        when(casual.isActive()).thenReturn(true);
+        // The read a report makes: by code, and including a kind the office has
+        // closed, because a report speaks of the year that was spent.
+        when(types.findByCode(LeaveType.CASUAL)).thenReturn(Optional.of(casual));
+        when(types.findAllByOrderByCodeAsc()).thenReturn(List.of(casual));
         when(departments.findById(OWN_DEPARTMENT)).thenReturn(Optional.of(department));
         when(employees.findByDepartmentIdAndActiveTrueOrderByFullNameAsc(OWN_DEPARTMENT))
                 .thenReturn(List.of(employee));
@@ -107,9 +112,9 @@ class ReportServiceTest {
                         exception -> assertThat(exception.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
         assertThatThrownBy(() -> service.registerCsv(USERNAME, null, ANY_PERIOD))
                 .isInstanceOf(ResponseStatusException.class);
-        assertThatThrownBy(() -> service.staffSummary(USERNAME, null, YEAR))
+        assertThatThrownBy(() -> service.staffSummary(USERNAME, null, YEAR, null))
                 .isInstanceOf(ResponseStatusException.class);
-        assertThatThrownBy(() -> service.staffSummaryCsv(USERNAME, null, YEAR))
+        assertThatThrownBy(() -> service.staffSummaryCsv(USERNAME, null, YEAR, null))
                 .isInstanceOf(ResponseStatusException.class);
 
         verify(applications, never()).findAll(any(Specification.class), any(Pageable.class));
@@ -232,19 +237,20 @@ class ReportServiceTest {
         when(applications.totalsForYear(LocalDate.of(YEAR, 1, 1), LocalDate.of(YEAR, 12, 31),
                 OWN_DEPARTMENT)).thenReturn(List.of());
 
-        service.staffSummaryCsv(USERNAME, null, YEAR);
+        service.staffSummaryCsv(USERNAME, null, YEAR, null);
 
         ArgumentCaptor<String> detail = ArgumentCaptor.forClass(String.class);
         verify(audit).record(eq(AuditAction.REPORT_EXPORTED), eq("REPORT"), eq("staff-summary"),
                 detail.capture());
-        assertThat(detail.getValue()).contains("year 2026").contains("1 employee(s)");
+        assertThat(detail.getValue()).contains("year 2026").contains("Casual Leave figures")
+                .contains("1 employee(s)");
     }
 
     @Test
     void anImpossibleYearIsRefusedBeforeTheStaffListIsRead() {
         signIn("HOD");
 
-        assertThatThrownBy(() -> service.staffSummary(USERNAME, null, 1899))
+        assertThatThrownBy(() -> service.staffSummary(USERNAME, null, 1899, null))
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         exception -> assertThat(exception.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
 
@@ -331,7 +337,7 @@ class ReportServiceTest {
         when(balances.findAllForYear(TYPE_ID, YEAR, OWN_DEPARTMENT)).thenReturn(List.of());
         when(applications.totalsForYear(any(), any(), any())).thenReturn(List.of());
 
-        StaffSummaryRow row = service.staffSummary(USERNAME, null, YEAR).get(0);
+        StaffSummaryRow row = service.staffSummary(USERNAME, null, YEAR, null).get(0);
 
         assertThat(row.allocated()).isEqualTo(8);
         assertThat(row.used()).isZero();
@@ -351,7 +357,7 @@ class ReportServiceTest {
                 new Totals(EMPLOYEE_ID, LeaveStatus.PENDING_SUPERVISOR, 2L, 1L),
                 new Totals(EMPLOYEE_ID, LeaveStatus.REJECTED, 4L, 1L)));
 
-        StaffSummaryRow row = service.staffSummary(USERNAME, null, YEAR).get(0);
+        StaffSummaryRow row = service.staffSummary(USERNAME, null, YEAR, null).get(0);
 
         assertThat(row.allocated()).isEqualTo(8);
         assertThat(row.used()).isEqualTo(3);
@@ -364,13 +370,95 @@ class ReportServiceTest {
     }
 
     @Test
+    void aSummaryOfAnotherKindOfLeaveReadsItsBalanceRowsAndSaysSo() {
+        LeaveType study = kind(7L, "SL", "Study Leave", 10, true);
+        signIn("HOD");
+        when(types.findByCode("SL")).thenReturn(Optional.of(study));
+        when(balances.findAllForYear(7L, YEAR, OWN_DEPARTMENT))
+                .thenReturn(List.of(new BalanceRow(EMPLOYEE_ID, 10, 2)));
+        when(applications.totalsForYear(any(), any(), any())).thenReturn(List.of(
+                new Totals(EMPLOYEE_ID, LeaveStatus.APPROVED, 2L, 1L)));
+
+        StaffSummaryRow row = service.staffSummary(USERNAME, null, YEAR, "SL").get(0);
+        CsvFile file = service.staffSummaryCsv(USERNAME, null, YEAR, "SL");
+
+        // Study Leave's own figures, not the casual leave row the sheet used to
+        // read whatever a person asked for.
+        assertThat(row.allocated()).isEqualTo(10);
+        assertThat(row.used()).isEqualTo(2);
+        assertThat(row.remaining()).isEqualTo(8);
+        // The day counts stay the year as a whole: they are of every kind, and
+        // the heading says so beside the three that are not.
+        assertThat(row.approvedDays()).isEqualTo(2);
+        assertThat(file.fileName()).isEqualTo("app-staff-summary-2026-SL.csv");
+        assertThat(csvLines(file).get(0)).endsWith("Granted (Study Leave),Used (Study Leave),"
+                + "Remaining (Study Leave),Approved Days (every kind),Waiting Days (every kind),"
+                + "Requests (every kind)");
+
+        verify(balances, never()).findAllForYear(TYPE_ID, YEAR, OWN_DEPARTMENT);
+    }
+
+    @Test
+    void aClosedKindOfLeaveIsStillReportableBecauseThatYearWasSpentUnderIt() {
+        LeaveType pilgrimage = kind(9L, "PL", "Pilgrimage Leave", 15, false);
+        signIn("CENTRAL_ADMIN");
+        when(types.findByCode("PL")).thenReturn(Optional.of(pilgrimage));
+        when(balances.findAllForYear(9L, YEAR, null)).thenReturn(List.of());
+        when(applications.totalsForYear(any(), any(), any())).thenReturn(List.of());
+
+        StaffSummaryRow row = service.staffSummary(USERNAME, null, YEAR, "PL").get(0);
+        CsvFile file = service.staffSummaryCsv(USERNAME, null, YEAR, "PL");
+
+        // Closing a kind stops new requests, not the reports about the leave
+        // somebody took while it was open.
+        assertThat(row.allocated()).isEqualTo(15);
+        assertThat(csvLines(file).get(0)).contains("Granted (Pilgrimage Leave)");
+    }
+
+    @Test
+    void aReportAskedForAKindOfLeaveThatDoesNotExistIsRefusedBeforeTheStaffListIsRead() {
+        signIn("HOD");
+        when(types.findByCode("ZZ")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.staffSummary(USERNAME, null, YEAR, "ZZ"))
+                .isInstanceOfSatisfying(ResponseStatusException.class, exception -> assertThat(
+                        exception.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
+        // Typed in lower case, the same kind is meant: the code is read the way
+        // the database writes it, and an unknown one is still an unknown one.
+        assertThatThrownBy(() -> service.attendanceSheet(USERNAME, null, YEAR, 11, "zz"))
+                .isInstanceOfSatisfying(ResponseStatusException.class, exception -> assertThat(
+                        exception.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
+
+        verify(employees, never()).findByDepartmentIdAndActiveTrueOrderByFullNameAsc(OWN_DEPARTMENT);
+    }
+
+    @Test
+    void theReportsOfferEveryKindOfLeaveIncludingOneTheOfficeHasClosed() {
+        LeaveType study = kind(7L, "SL", "Study Leave", 10, true);
+        LeaveType pilgrimage = kind(9L, "PL", "Pilgrimage Leave", 15, false);
+        signIn("HOD");
+        when(types.findAllByOrderByCodeAsc()).thenReturn(List.of(casual, study, pilgrimage));
+
+        List<ReportService.ReportType> offered = service.reportTypes(USERNAME);
+
+        assertThat(offered).extracting(ReportService.ReportType::code)
+                .containsExactly(LeaveType.CASUAL, "SL", "PL");
+        assertThat(offered).anyMatch(kind -> "Pilgrimage Leave".equals(kind.name()) && !kind.active());
+
+        signIn("EMPLOYEE");
+        assertThatThrownBy(() -> service.reportTypes(USERNAME))
+                .isInstanceOfSatisfying(ResponseStatusException.class, exception -> assertThat(
+                        exception.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+    }
+
+    @Test
     void aSheetMarksTheWeekendTheHolidayAndTheApprovedDaysOfTheMonth() {
         signIn("HOD");
         when(calendar.findDatesBetween(LocalDate.of(YEAR, 11, 1), LocalDate.of(YEAR, 11, 30)))
                 .thenReturn(List.of(LocalDate.of(YEAR, 11, 3)));
         givenMonthRows(marked(11L, LeaveStatus.APPROVED, false));
 
-        AttendanceRow row = service.attendanceSheet(USERNAME, null, YEAR, 11).rows().get(0);
+        AttendanceRow row = service.attendanceSheet(USERNAME, null, YEAR, 11, null).rows().get(0);
 
         assertThat(row.marks()).hasSize(30);
         // Sunday the 1st, Monday the 2nd, Tuesday the 3rd is a university holiday,
@@ -390,7 +478,7 @@ class ReportServiceTest {
         signIn("HOD");
         givenMonthRows(marked(12L, LeaveStatus.PENDING, false));
 
-        AttendanceRow row = service.attendanceSheet(USERNAME, null, YEAR, 11).rows().get(0);
+        AttendanceRow row = service.attendanceSheet(USERNAME, null, YEAR, 11, null).rows().get(0);
 
         assertThat(row.marks().get(1)).isEqualTo(AttendanceSheet.WAITING);
         assertThat(row.marks().get(3)).isEqualTo(AttendanceSheet.WAITING);
@@ -403,7 +491,7 @@ class ReportServiceTest {
         signIn("HOD");
         givenMonthRows(marked(13L, LeaveStatus.APPROVED, true));
 
-        AttendanceRow row = service.attendanceSheet(USERNAME, null, YEAR, 11).rows().get(0);
+        AttendanceRow row = service.attendanceSheet(USERNAME, null, YEAR, 11, null).rows().get(0);
 
         assertThat(row.marks().get(1)).isEqualTo(LeaveType.CASUAL + "*");
     }
@@ -412,7 +500,7 @@ class ReportServiceTest {
     void aFebruarySheetHasTheDaysThatFebruaryActuallyHas() {
         signIn("HOD");
 
-        AttendanceSheet sheet = service.attendanceSheet(USERNAME, null, YEAR, 2);
+        AttendanceSheet sheet = service.attendanceSheet(USERNAME, null, YEAR, 2, null);
 
         assertThat(sheet.days()).isEqualTo(28);
         assertThat(sheet.firstDay()).isEqualTo(LocalDate.of(YEAR, 2, 1));
@@ -421,10 +509,32 @@ class ReportServiceTest {
     }
 
     @Test
+    void aSheetOfAnotherKindNamesItsBalanceColumnsAndLeavesTheDayMarksOfEveryKind() {
+        LeaveType study = kind(7L, "SL", "Study Leave", 10, true);
+        signIn("HOD");
+        when(types.findByCode("SL")).thenReturn(Optional.of(study));
+        when(balances.findAllForYear(7L, YEAR, OWN_DEPARTMENT))
+                .thenReturn(List.of(new BalanceRow(EMPLOYEE_ID, 10, 2)));
+        givenMonthRows(marked(11L, LeaveStatus.APPROVED, false));
+
+        AttendanceSheet sheet = service.attendanceSheet(USERNAME, null, YEAR, 11, "SL");
+
+        assertThat(sheet.balanceTypeCode()).isEqualTo("SL");
+        assertThat(sheet.balanceTypeName()).isEqualTo("Study Leave");
+        // The mark stays the casual leave request it is: the cells carry every
+        // kind, only the three figures beside them are one kind's.
+        assertThat(sheet.rows().get(0).marks().get(1)).isEqualTo(LeaveType.CASUAL);
+        assertThat(sheet.rows().get(0).allocated()).isEqualTo(10);
+        assertThat(sheet.legend()).contains("the granted, used and left figures are Study Leave only");
+        assertThat(service.attendanceCsv(USERNAME, null, YEAR, 11, "SL").fileName())
+                .isEqualTo("app-attendance-2026-11-SL.csv");
+    }
+
+    @Test
     void anImpossibleMonthIsRefusedBeforeTheStaffListIsRead() {
         signIn("HOD");
 
-        assertThatThrownBy(() -> service.attendanceSheet(USERNAME, null, YEAR, 13))
+        assertThatThrownBy(() -> service.attendanceSheet(USERNAME, null, YEAR, 13, null))
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         exception -> assertThat(exception.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
 
@@ -436,20 +546,24 @@ class ReportServiceTest {
         signIn("HOD");
         givenMonthRows(marked(14L, LeaveStatus.APPROVED, false));
 
-        CsvFile file = service.attendanceCsv(USERNAME, null, YEAR, 11);
+        CsvFile file = service.attendanceCsv(USERNAME, null, YEAR, 11, null);
 
-        assertThat(file.fileName()).isEqualTo("app-attendance-2026-11.csv");
+        assertThat(file.fileName()).isEqualTo("app-attendance-2026-11-CL.csv");
         List<String> lines = csvLines(file);
         assertThat(lines).hasSize(2);
         assertThat(lines.get(0)).startsWith("Staff No,Name,Department,Designation,1,2,3")
-                .endsWith("Approved Days,Waiting Days,Granted,Used,Left");
+                .endsWith("Approved Days (every kind),Waiting Days (every kind),"
+                        + "Granted (Casual Leave),Used (Casual Leave),Left (Casual Leave)");
         // four describing columns, one per day of November, five totals.
         assertThat(lines.get(1).split(",", -1)).hasSize(4 + 30 + 5);
 
         ArgumentCaptor<String> detail = ArgumentCaptor.forClass(String.class);
         verify(audit).record(eq(AuditAction.REPORT_EXPORTED), eq("REPORT"), eq("attendance-sheet"),
                 detail.capture());
-        assertThat(detail.getValue()).contains("November 2026").contains("1 employee(s)");
+        // The file's balance columns are one kind's figures, so the entry saying
+        // who took the sheet says which kind it was.
+        assertThat(detail.getValue()).contains("November 2026").contains("Casual Leave figures")
+                .contains("1 employee(s)");
     }
 
     @Test
@@ -503,8 +617,28 @@ class ReportServiceTest {
     }
 
     @Test
-    void aFormIsRefusedForANumberThatIsNotOnTheRegister() {
+    void aRequestOfAnotherKindIsNotPrintedOnTheCasualLeaveForm() {
+        LeaveType study = mock(LeaveType.class);
+        when(study.getCode()).thenReturn("SL");
+        when(study.getName()).thenReturn("Study Leave");
+        LeaveApplication conference = printable(111L, LeaveStatus.PENDING);
+        when(conference.getLeaveType()).thenReturn(study);
         signIn("CENTRAL_ADMIN");
+        givenFormRows(conference);
+
+        // The paper says APPLICATION FORM FOR CASUAL LEAVE and carries the casual
+        // form code, so a request of another kind printed on it would misstate
+        // what the officer is signing.
+        assertThatThrownBy(() -> service.isoForms(USERNAME, List.of(111L)))
+                .isInstanceOf(LeaveRuleException.class)
+                .hasMessageContaining("LV-000111")
+                .hasMessageContaining("Study Leave")
+                .hasMessageContaining("not printed on the casual leave form");
+        verify(audit, never()).record(any(), any(), any(), any());
+    }
+
+    @Test
+    void aFormIsRefusedForANumberThatIsNotOnTheRegister() {        signIn("CENTRAL_ADMIN");
         when(applications.findById(999L)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.isoForms(USERNAME, List.of(999L)))
@@ -825,19 +959,50 @@ class ReportServiceTest {
         String withoutRow = service.employeeRecords(USERNAME, List.of(EMPLOYEE_ID), YEAR);
         // The same rule the staff summary uses: a person with no balance row is
         // entitled to the allowance, and a sheet that said zero would say so.
-        assertThat(withoutRow).contains("<b>8</b><span>days granted for 2026</span>")
-                .contains("<b>0</b><span>days spent</span>")
-                .contains("<b>8</b><span>days left</span>");
+        assertThat(withoutRow).contains("<th>Casual Leave</th>")
+                .contains("<td class=\"c\">8</td><td class=\"c\">0</td><td class=\"c\">8</td>");
 
-        LeaveBalance balance = mock(LeaveBalance.class);
-        when(balance.getAllocated()).thenReturn(15);
-        when(balance.getUsed()).thenReturn(4);
-        when(balances.findByEmployeeIdAndLeaveTypeIdAndYear(EMPLOYEE_ID, TYPE_ID, YEAR))
-                .thenReturn(Optional.of(balance));
+        LeaveBalance casualRow = balanceRow(casual, 15, 4);
+        when(balances.findByEmployeeIdAndYear(EMPLOYEE_ID, YEAR)).thenReturn(List.of(casualRow));
 
         assertThat(service.employeeRecords(USERNAME, List.of(EMPLOYEE_ID), YEAR))
-                .contains("<b>15</b><span>days granted for 2026</span>")
-                .contains("<b>11</b><span>days left</span>");
+                .contains("<th>Casual Leave</th>")
+                .contains("<td class=\"c\">15</td><td class=\"c\">4</td><td class=\"c\">11</td>");
+    }
+
+    @Test
+    void aRecordStatesEachKindOfLeaveItOwnFiguresAndNamesEveryLine() {
+        LeaveType study = kind(7L, "SL", "Study Leave", 10, true);
+        signIn("CENTRAL_ADMIN");
+        when(employees.findById(EMPLOYEE_ID)).thenReturn(Optional.of(employee));
+        when(types.findAllByOrderByCodeAsc()).thenReturn(List.of(casual, study));
+        givenRegisterRows(askedFor(111L, casual, LeaveStatus.APPROVED),
+                askedFor(112L, study, LeaveStatus.APPROVED));
+
+        String page = service.employeeRecords(USERNAME, List.of(EMPLOYEE_ID), YEAR);
+
+        // Two kinds of leave are two allowances: the sheet states both, each with
+        // its own figures, instead of adding one kind and calling it the year.
+        assertThat(page).contains("<th>Casual Leave</th><td class=\"c\">8</td>")
+                .contains("<th>Study Leave</th><td class=\"c\">10</td>");
+        assertThat(page).contains("<td>Casual Leave</td>").contains("<td>Study Leave</td>");
+        assertThat(page).contains("of 2 kinds of leave counted together");
+    }
+
+    @Test
+    void aClosedKindOfLeaveIsOnTheRecordOnlyWhenThePersonAskedForItThatYear() {
+        LeaveType pilgrimage = kind(9L, "PL", "Pilgrimage Leave", 15, false);
+        signIn("CENTRAL_ADMIN");
+        when(employees.findById(EMPLOYEE_ID)).thenReturn(Optional.of(employee));
+        when(types.findAllByOrderByCodeAsc()).thenReturn(List.of(casual, pilgrimage));
+        givenRegisterRows();
+
+        String page = service.employeeRecords(USERNAME, List.of(EMPLOYEE_ID), YEAR);
+
+        // Nothing asked, no balance row: a closed kind has no figure of this
+        // person's to state, and a sheet of their year is not a list of the
+        // university's kinds of leave.
+        assertThat(page).contains("<th>Casual Leave</th>").doesNotContain("<th>Pilgrimage Leave</th>");
     }
 
     @Test
@@ -872,6 +1037,42 @@ class ReportServiceTest {
     /** What one month of the attendance sheet finds: every request overlapping it. */
     private void givenMonthRows(LeaveApplication... found) {
         when(applications.findAll(any(Specification.class))).thenReturn(List.of(found));
+    }
+
+    /**
+     * A kind of leave as a report finds it: read by code, open or closed, with
+     * the allowance it grants when nobody holds a balance row of that kind.
+     */
+    private static LeaveType kind(Long id, String code, String name, int allowance, boolean active) {
+        LeaveType type = mock(LeaveType.class);
+        when(type.getId()).thenReturn(id);
+        when(type.getCode()).thenReturn(code);
+        when(type.getName()).thenReturn(name);
+        when(type.getAnnualAllowance()).thenReturn(allowance);
+        when(type.isActive()).thenReturn(active);
+        return type;
+    }
+
+    /** One person's balance row of one kind, as the record reads a year's lines. */
+    private static LeaveBalance balanceRow(LeaveType type, int allocated, int used) {
+        LeaveBalance row = mock(LeaveBalance.class);
+        when(row.getLeaveType()).thenReturn(type);
+        when(row.getAllocated()).thenReturn(allocated);
+        when(row.getUsed()).thenReturn(used);
+        return row;
+    }
+
+    /** A request of one named kind, which is what a record line has to state. */
+    private LeaveApplication askedFor(Long id, LeaveType type, LeaveStatus status) {
+        LeaveApplication application = mock(LeaveApplication.class);
+        when(application.getReference()).thenReturn("LV-%06d".formatted(id));
+        when(application.getLeaveType()).thenReturn(type);
+        when(application.getStartDate()).thenReturn(MONDAY);
+        when(application.getEndDate()).thenReturn(WEDNESDAY);
+        when(application.getDays()).thenReturn(2);
+        when(application.getStatus()).thenReturn(status);
+        when(application.isCompensated()).thenReturn(false);
+        return application;
     }
 
     private LeaveApplication marked(Long id, LeaveStatus status, boolean compensatory) {

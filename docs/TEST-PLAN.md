@@ -9,7 +9,7 @@ checked. Read this before you rely on a green build.
 cd backend && ./mvnw verify
 ```
 
-611 tests in 57 classes, plain JUnit 5 with Mockito for the repositories and
+641 tests in 58 classes, plain JUnit 5 with Mockito for the repositories and
 AssertJ for the assertions. No test starts a Spring context, opens a database,
 or drives a browser — so `verify` passes on a laptop with no Oracle installed,
 and it is what the continuous-integration workflow runs.

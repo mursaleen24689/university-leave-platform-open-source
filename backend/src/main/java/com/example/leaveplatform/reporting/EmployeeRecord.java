@@ -19,18 +19,26 @@ import com.example.leaveplatform.leave.LeaveStatus;
  * @param designation as the staff record gives it
  * @param department the department the record belongs to
  * @param year the calendar year this sheet covers
- * @param allocated days granted for the year, from that year's balance row or
- *            the type's allowance when no row exists yet
- * @param used days already spent, as that same balance row states them
+ * @param balances one line per kind of leave the person has a figure or a
+ *            request for in that year, so the sheet never adds up one kind and
+ *            calls it the year
  * @param entries every request whose period touches this year, oldest first,
- *            whatever was decided about it
+ *            whatever was decided about it, each naming the kind it asks for
  */
 public record EmployeeRecord(String employeeNo, String name, String designation, String department,
-        int year, int allocated, int used, List<Entry> entries) {
+        int year, List<Balance> balances, List<Entry> entries) {
 
-    /** What is left of the year, worked out the one way the platform works it out. */
-    public int remaining() {
-        return allocated - used;
+    /**
+     * One kind of leave's figures for the year. A person with no balance row yet
+     * is still shown the allowance that type grants rather than nothing - the
+     * row appears with the first approval, not before it.
+     */
+    public record Balance(String leaveType, int allocated, int used) {
+
+        /** What is left of it, worked out the one way the platform works it out. */
+        public int remaining() {
+            return allocated - used;
+        }
     }
 
     /**
@@ -41,12 +49,14 @@ public record EmployeeRecord(String employeeNo, String name, String designation,
      *
      * @param reference the number the register and the application form both
      *            quote, so a sheet and a screen are proved to be the same request
+     * @param leaveType the kind of leave asked for, named because a sheet covering
+     *            more than one kind cannot leave the reader to guess which is which
      * @param compensatory approved against duty on an off day, so no day came
      *            out of the year's balance
      * @param decidedOn the day somebody answered it, or null while nobody has
      */
-    public record Entry(String reference, LocalDate startDate, LocalDate endDate, int days,
-            LeaveStatus status, boolean compensatory, LocalDate decidedOn) {
+    public record Entry(String reference, String leaveType, LocalDate startDate, LocalDate endDate,
+            int days, LeaveStatus status, boolean compensatory, LocalDate decidedOn) {
 
         public boolean waiting() {
             return status.isOpen();

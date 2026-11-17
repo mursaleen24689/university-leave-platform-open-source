@@ -50,6 +50,16 @@ public final class AuditAction {
     public static final String HOLIDAY_REMOVED = "HOLIDAY_REMOVED";
     public static final String BALANCE_ADJUSTED = "BALANCE_ADJUSTED";
 
+    /**
+     * The kinds of leave themselves. A rule that decides whether a request can be
+     * filed is worth a row of its own: the same request refused last month and
+     * approved this month is usually a type that changed in between.
+     */
+    public static final String LEAVE_TYPE_CREATED = "LEAVE_TYPE_CREATED";
+    public static final String LEAVE_TYPE_UPDATED = "LEAVE_TYPE_UPDATED";
+    public static final String LEAVE_TYPE_ACTIVATED = "LEAVE_TYPE_ACTIVATED";
+    public static final String LEAVE_TYPE_DEACTIVATED = "LEAVE_TYPE_DEACTIVATED";
+
     public static final String REPORT_EXPORTED = "REPORT_EXPORTED";
 
     /**

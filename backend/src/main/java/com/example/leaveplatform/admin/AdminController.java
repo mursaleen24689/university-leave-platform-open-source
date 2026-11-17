@@ -47,19 +47,30 @@ public class AdminController {
     public record BalanceRequest(String leaveTypeCode, int year, int allocated, String reason) {
     }
 
+    /**
+     * The cap is nullable on purpose: an empty field means this kind of leave sets
+     * no limit on one request, which is a rule rather than a missing number.
+     */
+    public record LeaveTypeRequest(String code, String name, Integer annualAllowance, Integer maxContinuousDays,
+            boolean documentRequired, boolean allowsCompensatory) {
+    }
+
     private final OrganizationAdminService organization;
     private final EmployeeAdminService employees;
     private final AccountAdminService accounts;
     private final HolidayAdminService holidays;
     private final BalanceAdminService balances;
+    private final LeaveTypeAdminService leaveTypes;
 
     public AdminController(OrganizationAdminService organization, EmployeeAdminService employees,
-            AccountAdminService accounts, HolidayAdminService holidays, BalanceAdminService balances) {
+            AccountAdminService accounts, HolidayAdminService holidays, BalanceAdminService balances,
+            LeaveTypeAdminService leaveTypes) {
         this.organization = organization;
         this.employees = employees;
         this.accounts = accounts;
         this.holidays = holidays;
         this.balances = balances;
+        this.leaveTypes = leaveTypes;
     }
 
     @GetMapping("/faculties")
@@ -197,5 +208,34 @@ public class AdminController {
     BalanceSummary adjustBalance(@PathVariable Long id, @RequestBody BalanceRequest request) {
         return balances.adjust(id, request.leaveTypeCode(), request.year(), request.allocated(),
                 request.reason());
+    }
+
+    /**
+     * The kinds of leave and their rules, closed ones included - unlike
+     * {@code GET /api/v1/leave/balance}, which is what an applicant may ask for
+     * today. There is no delete: a type that has requests against it is closed, so
+     * the register keeps telling the whole story.
+     */
+    @GetMapping("/leave-types")
+    List<LeaveTypeSummary> leaveTypes() {
+        return leaveTypes.list();
+    }
+
+    @PostMapping("/leave-types")
+    @ResponseStatus(HttpStatus.CREATED)
+    LeaveTypeSummary createLeaveType(@RequestBody LeaveTypeRequest request) {
+        return leaveTypes.create(request.code(), request.name(), request.annualAllowance(),
+                request.maxContinuousDays(), request.documentRequired(), request.allowsCompensatory());
+    }
+
+    @PutMapping("/leave-types/{id}")
+    LeaveTypeSummary updateLeaveType(@PathVariable Long id, @RequestBody LeaveTypeRequest request) {
+        return leaveTypes.update(id, request.name(), request.annualAllowance(), request.maxContinuousDays(),
+                request.documentRequired(), request.allowsCompensatory());
+    }
+
+    @PutMapping("/leave-types/{id}/active")
+    LeaveTypeSummary leaveTypeActive(@PathVariable Long id, @RequestBody ActiveRequest request) {
+        return leaveTypes.setActive(id, request.active());
     }
 }

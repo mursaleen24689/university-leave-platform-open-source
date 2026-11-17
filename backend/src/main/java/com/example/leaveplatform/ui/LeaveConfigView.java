@@ -4,6 +4,7 @@ import com.vaadin.flow.component.Component;
 import com.vaadin.flow.component.Key;
 import com.vaadin.flow.component.button.Button;
 import com.vaadin.flow.component.button.ButtonVariant;
+import com.vaadin.flow.component.checkbox.Checkbox;
 import com.vaadin.flow.component.combobox.ComboBox;
 import com.vaadin.flow.component.datepicker.DatePicker;
 import com.vaadin.flow.component.dialog.Dialog;
@@ -30,16 +31,19 @@ import com.example.leaveplatform.admin.EmployeeAdminService;
 import com.example.leaveplatform.admin.EmployeeSummary;
 import com.example.leaveplatform.admin.HolidayAdminService;
 import com.example.leaveplatform.admin.HolidaySummary;
+import com.example.leaveplatform.admin.LeaveTypeAdminService;
+import com.example.leaveplatform.admin.LeaveTypeSummary;
 import com.example.leaveplatform.notification.NotificationService;
 
 /**
- * The two pieces of leave configuration that the earlier admin panel kept and
+ * The three pieces of leave configuration that the earlier admin panel kept and
  * this platform had no screen for: the public holiday calendar the day counter
- * reads, and a corrected allowance for one employee's year.
+ * reads, a corrected allowance for one employee's year, and the kinds of leave
+ * with the rules each one carries.
  *
  * <p>Deliberately not on the Administration screen. That screen already holds
- * faculties, departments, employees and accounts, and a fifth list there would
- * be harder to use than these two lists are here.
+ * faculties, departments, employees and accounts, and a fourth list there would
+ * be harder to use than these three lists are here.
  */
 @Route("leave-config")
 @PageTitle("Leave configuration - University Leave Platform")
@@ -49,11 +53,14 @@ public class LeaveConfigView extends VerticalLayout {
     private final HolidayAdminService holidays;
     private final BalanceAdminService balances;
     private final EmployeeAdminService employees;
+    private final LeaveTypeAdminService leaveTypes;
 
     private final ComboBox<Integer> year = new ComboBox<>("Year");
     private final Grid<HolidaySummary> holidayGrid = new Grid<>(HolidaySummary.class, false);
     private final DatePicker holidayDate = new DatePicker("Date");
     private final TextField holidayName = new TextField("Holiday name");
+
+    private final Grid<LeaveTypeSummary> typeGrid = new Grid<>(LeaveTypeSummary.class, false);
 
     private final TextField staffSearch = new TextField("Staff number, name or email");
     private final Grid<EmployeeSummary> staffGrid = new Grid<>(EmployeeSummary.class, false);
@@ -65,15 +72,17 @@ public class LeaveConfigView extends VerticalLayout {
     private EmployeeSummary selected;
 
     public LeaveConfigView(HolidayAdminService holidays, BalanceAdminService balances,
-            EmployeeAdminService employees, AuthenticationContext authentication,
-            NotificationService notifications) {
+            EmployeeAdminService employees, LeaveTypeAdminService leaveTypes,
+            AuthenticationContext authentication, NotificationService notifications) {
         this.holidays = holidays;
         this.balances = balances;
         this.employees = employees;
+        this.leaveTypes = leaveTypes;
 
         VerticalLayout content = new VerticalLayout(
                 new H2("Leave configuration"),
                 holidaySection(),
+                typeSection(),
                 balanceSection(),
                 new CreditFooter());
         content.addClassName("app-page");
@@ -83,6 +92,7 @@ public class LeaveConfigView extends VerticalLayout {
         setPadding(false);
         setSpacing(false);
         refreshHolidays();
+        refreshTypes();
     }
 
     private VerticalLayout holidaySection() {
@@ -117,6 +127,41 @@ public class LeaveConfigView extends VerticalLayout {
         note.addClassName("app-muted");
 
         return section("Public holiday calendar", year, note, addRow, holidayGrid);
+    }
+
+    /**
+     * The kinds of leave, closed ones included - which is the difference between
+     * this list and the choice an applicant is offered. The rules of a type are
+     * printed as the one sentence the service enforces, so what the office reads
+     * here is what a request is measured against.
+     */
+    private VerticalLayout typeSection() {
+        typeGrid.addColumn(LeaveTypeSummary::code).setHeader("Code").setAutoWidth(true);
+        typeGrid.addColumn(LeaveTypeSummary::name).setHeader("Kind of leave").setWidth("220px").setFlexGrow(1);
+        typeGrid.addColumn(LeaveTypeAdminService::rulesOf).setHeader("Rules the platform applies")
+                .setWidth("360px").setFlexGrow(2);
+        typeGrid.addColumn(this::standingOf).setHeader("In use").setAutoWidth(true);
+        typeGrid.addColumn(this::stateOf).setHeader("State").setAutoWidth(true);
+        typeGrid.addComponentColumn(this::typeButtons).setHeader("Action").setAutoWidth(true);
+        Grids.emptyText(typeGrid, "No kind of leave is set up, so nobody can file a request.");
+        Grids.scrollable(typeGrid, "16rem");
+
+        Button add = new Button("Add a kind of leave", event -> openTypeEditor(null));
+        add.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+
+        Paragraph note = new Paragraph("The days a type grants and the rules beside it come from HR; a number"
+                + " typed here is what a request will be measured against. Closing a type stops new requests"
+                + " only - its requests stay on the register and its balance rows stay where they are, which is"
+                + " why nothing here can be deleted. Changing an allowance does not rewrite a balance row that"
+                + " is already written: correct a person's year in the list below it.");
+        note.addClassName("app-muted");
+        Paragraph gate = new Paragraph("Opening a second kind of leave changes nothing that is already"
+                + " filed. The staff summary, the monthly sheet and the printed leave record name the"
+                + " kind whose balance each figure is, and the day counts cover every kind, so a sheet"
+                + " never adds up one allowance and calls it the year. See docs/LEAVE-RULES.md.");
+        gate.addClassName("app-muted");
+
+        return section("Kinds of leave", Rows.wrap(add), note, gate, typeGrid);
     }
 
     private VerticalLayout balanceSection() {
@@ -158,6 +203,101 @@ public class LeaveConfigView extends VerticalLayout {
                 }));
         remove.addThemeVariants(ButtonVariant.LUMO_ERROR, ButtonVariant.LUMO_SMALL);
         return remove;
+    }
+
+    private String standingOf(LeaveTypeSummary type) {
+        return type.requests() + " request(s), " + type.balanceRows() + " balance row(s)";
+    }
+
+    private String stateOf(LeaveTypeSummary type) {
+        return type.active() ? "Open" : "Closed";
+    }
+
+    private HorizontalLayout typeButtons(LeaveTypeSummary type) {
+        Button edit = new Button("Edit", event -> openTypeEditor(type));
+        edit.addThemeVariants(ButtonVariant.LUMO_SMALL);
+
+        Button toggle = new Button(type.active() ? "Close" : "Open", event -> RemarkDialog.confirm(
+                "%s %s (%s)?".formatted(type.active() ? "Close" : "Reopen", type.name(), type.code()),
+                type.active()
+                        ? "Nobody can ask for this kind of leave any more. Its %d request(s) stay on the register"
+                                .formatted(type.requests())
+                        + " and its %d balance row(s) stay as they are.".formatted(type.balanceRows())
+                        : "It appears on the apply screen again, with the rules this list shows.",
+                type.active() ? "Close" : "Open",
+                type.active() ? "Kind of leave closed." : "Kind of leave opened.", () -> {
+                    leaveTypes.setActive(type.id(), !type.active());
+                    refreshTypes();
+                }));
+        toggle.addThemeVariants(type.active() ? ButtonVariant.LUMO_ERROR : ButtonVariant.LUMO_SUCCESS,
+                ButtonVariant.LUMO_SMALL);
+        return Rows.wrap(edit, toggle);
+    }
+
+    /**
+     * One dialog for both jobs, because a type is set up from the same four figures
+     * it is corrected from. The code cannot be changed once the type exists, so on
+     * an edit the field is shown read-only rather than left out - the person editing
+     * still needs to see which kind of leave the dialog is about.
+     */
+    private void openTypeEditor(LeaveTypeSummary existing) {
+        TextField code = new TextField("Code");
+        code.setPlaceholder("for example ML");
+        code.setMaxLength(20);
+        code.setWidthFull();
+        TextField name = new TextField("Name");
+        name.setPlaceholder("for example Medical Leave");
+        name.setMaxLength(80);
+        name.setWidthFull();
+        IntegerField allowance = new IntegerField("Days granted for a year");
+        allowance.setMin(0);
+        allowance.setMax(365);
+        allowance.setWidthFull();
+        IntegerField longest = new IntegerField("Longest one request");
+        longest.setMin(1);
+        longest.setMax(365);
+        longest.setWidthFull();
+        longest.setHelperText("Counted days in a single request. Leave empty for no limit, which is"
+                + " what casual leave does.");
+        Checkbox document = new Checkbox("A request has to quote its certificate or sanction order");
+        Checkbox compensatory = new Checkbox("Approving as compensatory is offered for this kind");
+
+        Dialog dialog = new Dialog();
+        if (existing == null) {
+            dialog.setHeaderTitle("Add a kind of leave");
+            compensatory.setValue(true);
+        } else {
+            dialog.setHeaderTitle("Change %s (%s)".formatted(existing.name(), existing.code()));
+            code.setValue(existing.code());
+            code.setReadOnly(true);
+            code.setHelperText("A code is never edited afterwards: it is what a signed sheet carries and"
+                    + " what a balance row is keyed by. Close this kind and open another instead.");
+            name.setValue(existing.name());
+            allowance.setValue(existing.annualAllowance());
+            longest.setValue(existing.maxContinuousDays());
+            document.setValue(existing.documentRequired());
+            compensatory.setValue(existing.allowsCompensatory());
+        }
+        dialog.add(code, name, allowance, longest, document, compensatory);
+
+        Button cancel = new Button("Cancel", event -> dialog.close());
+        cancel.addThemeVariants(ButtonVariant.LUMO_TERTIARY);
+        Button save = new Button(existing == null ? "Open this kind of leave" : "Save changes", event -> {
+            dialog.close();
+            Feedback.run(existing == null ? "Kind of leave opened." : "Kind of leave changed.", () -> {
+                if (existing == null) {
+                    leaveTypes.create(code.getValue(), name.getValue(), allowance.getValue(), longest.getValue(),
+                            document.getValue(), compensatory.getValue());
+                } else {
+                    leaveTypes.update(existing.id(), name.getValue(), allowance.getValue(), longest.getValue(),
+                            document.getValue(), compensatory.getValue());
+                }
+                refreshTypes();
+            });
+        });
+        save.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+        dialog.getFooter().add(cancel, save);
+        dialog.open();
     }
 
     private Button balancesButton(EmployeeSummary employee) {
@@ -220,6 +360,14 @@ public class LeaveConfigView extends VerticalLayout {
             holidayGrid.setItems(holidays.list(year.getValue()));
         } catch (RuntimeException exception) {
             Feedback.error("Could not load the holiday calendar.");
+        }
+    }
+
+    private void refreshTypes() {
+        try {
+            typeGrid.setItems(leaveTypes.list());
+        } catch (RuntimeException exception) {
+            Feedback.error("Could not load the kinds of leave.");
         }
     }
 

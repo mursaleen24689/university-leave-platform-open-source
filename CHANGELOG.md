@@ -21,6 +21,68 @@ Work on `main` after the `0.1.0` tag, not yet released.
   years: `TABLE ACCESS FULL` became `INDEX RANGE SCAN`. The index the same review
   suggested for `leave_application (leave_type_id, status)` was measured too and
   refused, because no query in the application names a leave type on that table.
+- **`V021__give_leave_types_their_own_rules.sql`** gives each kind of leave the
+  rules that genuinely differ between kinds, instead of every kind borrowing casual
+  leave's: `max_continuous_days` (the longest one request may be, null setting no
+  cap), `document_required` (a request cannot be filed without quoting its
+  certificate or sanction order, held as `leave_application.document_reference`)
+  and `allows_compensatory` (whether granting the time without spending days makes
+  sense for that kind at all). The defaults - no cap, nothing demanded,
+  compensatory allowed - are the casual-leave process exactly as it was, so the
+  seeded row needs no `UPDATE` and a database holding real requests is not
+  re-governed by a rule nobody applied for. No second type is seeded: allowance
+  figures are each organisation's policy to confirm, and a number invented in a
+  migration file would end up printed on a signed sheet.
+- **A kind of leave is now chosen, by the person applying and by the office.**
+  `GET /api/v1/leave/balance` answers one entry per open type instead of one
+  object, and `POST /api/v1/leave/applications` requires `leaveTypeCode`. Both are
+  deliberate breaks with the `0.1.0` API: an endpoint that guesses which kind of
+  leave a person meant is a hidden default, not an interface. **My leave** lists
+  this year's standing in every open type - one nobody has used yet included,
+  because "nothing spent" and "no such kind of leave" are different answers - asks
+  which kind, states that kind's own limit and marks the document box required when
+  the type demands one. **Approvals** names the kind on every row, shows the
+  document quoted, and offers *Approve as compensatory* only for a type that can be
+  earned back by duty, so a screen never promises what the rules would refuse.
+- **Leave setup grew a kinds-of-leave card**, so a second type is an office action
+  and not a database task. It lists every type, closed ones included, with the
+  rules written out as the one sentence the service enforces and the count of
+  requests and balance rows already standing on it. **Add a kind of leave** opens a
+  dialog (code, name, days for a year, longest one request with empty meaning no
+  limit, and the two checkboxes), **Edit** changes the figures, **Close** and
+  **Open** take the type off the apply screen or put it back - all through
+  `admin/LeaveTypeAdminService` and `GET`/`POST`/`PUT /api/v1/admin/leave-types`,
+  audited as `LEAVE_TYPE_CREATED`, `_UPDATED`, `_ACTIVATED` and `_DEACTIVATED`.
+  Two things it will not do, by design: a **code is never edited**, because a
+  signed sheet carries it and a balance row is keyed by it, and a **type is never
+  deleted**, because a register that lost a withdrawn kind's rows would tell half
+  the story. Like the holiday calendar, a change reaches what happens from then on:
+  a new allowance applies to the balance rows created after it, a year already
+  written is corrected one person at a time under **Balance corrections**, and a
+  request keeps the days the server counted when it was filed.
+
+### Changed
+
+- **Every report figure names the kind of leave it adds up.** The staff summary and
+  the monthly attendance sheet take a kind beside the year - the box on **Reports**,
+  `?leaveType=CODE` on `GET /api/v1/reports/staff-summary`, `/staff-summary/csv`,
+  `/attendance` and `/attendance/csv`, and the code at the end of the exported
+  file's name - and head their granted / used / remaining columns with that kind,
+  while the columns that are not one kind's figures say "(every kind)". The
+  printed leave record gives each kind its own balance line, names the kind on
+  every request row, and says in its totals when a year spans several kinds. A kind
+  the office has closed stays reportable, because the year spent under it was spent
+  under it, so a report reads a type by code and not by code-and-open. What is
+  deliberately *not* offered is a column that adds two allowances together: a sheet
+  that cannot be traced back to one type's rule is a sheet nobody should sign. The
+  printed application form is unchanged - it is casual leave's paper and still
+  refuses a request of any other kind rather than printing it under the wrong
+  heading.
+- 641 unit tests in 58 classes. Not covered by them, and worth knowing before a
+  pilot: the reports screen has not been walked through in a browser, the new
+  query parameter has not been exercised over HTTP, and `V021` has not been
+  applied to a populated schema - the next start applies it, or an administrator
+  applies it by hand.
 
 ### Fixed
 

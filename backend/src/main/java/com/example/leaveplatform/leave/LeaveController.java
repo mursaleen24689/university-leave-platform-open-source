@@ -30,9 +30,13 @@ public class LeaveController {
         this.leave = leave;
     }
 
+    /**
+     * One row per open leave type, which is also how a client learns the codes
+     * {@code POST /applications} asks for and the rules attached to each.
+     */
     @GetMapping("/balance")
-    LeaveBalanceResponse balance(Authentication authentication) {
-        return leave.balance(authentication.getName());
+    List<LeaveBalanceResponse> balance(Authentication authentication) {
+        return leave.balances(authentication.getName());
     }
 
     @GetMapping("/applications")

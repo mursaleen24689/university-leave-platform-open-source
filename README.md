@@ -5,7 +5,7 @@ department approve, administrators set the rules, and every decision leaves a
 trace that can be read back years later.
 
 **Status:** a working application, not a hosted service. Everything described
-here runs: `611` unit tests pass with `./mvnw verify`, the migrations apply to an
+here runs: `641` unit tests pass with `./mvnw verify`, the migrations apply to an
 empty Oracle schema in order, and the packaged JAR starts against a fresh schema
 and signs in as the administrator its bootstrap variables create. What is not
 here is a production server, so the build stays `0.0.1-SNAPSHOT`, and the
@@ -44,7 +44,7 @@ organization it loads is invented sample data, not a real university's.
 | User interface | Vaadin 25.3.4 — the screens are Java on the server, no separate JavaScript app |
 | Database | Oracle Database Free (23ai/26ai) with Flyway migrations `V001`–`V020` |
 | Build | Maven wrapper (`backend/mvnw`), nothing to install separately |
-| Tests | JUnit 5 + Mockito + AssertJ, 611 tests in 57 classes, no database needed |
+| Tests | JUnit 5 + Mockito + AssertJ, 641 tests in 58 classes, no database needed |
 
 The same work is reachable as JSON under one session cookie — `/api/v1/auth`,
 `/api/v1/leave`, `/api/v1/delegations`, `/api/v1/profile`, `/api/v1/tickets`,

@@ -194,6 +194,54 @@ try to insert one; the loser would fail on `uk_leave_balance` and the approver
 would see an error for a request that was perfectly in order. The employee row
 exists in both cases, so the two paths queue behind each other instead.
 
+### `leave_type` rules and the quoted document (`V021`)
+
+A type used to carry only a name and an allowance: `LeaveService` looked up the
+code `CL` by hand and applied the casual-leave process to whatever came back,
+which said one thing on the screen and another as soon as a second type existed.
+`V021` moves the three rules that genuinely differ between kinds of leave into
+the table:
+
+| Column | Means | Refused by |
+| --- | --- | --- |
+| `max_continuous_days` | the longest one request may be, in counted leave days; null sets no cap | `LeaveRuleException` at submission, and the form states the cap once a type is chosen |
+| `document_required` | a request has to quote its supporting document before it can be filed | `LeaveRuleException` at submission, and the field is marked required on the form |
+| `allows_compensatory` | whether "approve as compensatory" makes sense for this type at all | `LeaveRuleException` at the decision, and the button is not offered in the queue |
+
+The three columns are written on **Leave setup** (`admin/LeaveTypeAdminService`),
+not by a migration file: the office opens a kind of leave with its code, days and
+rules, changes those figures afterwards, and closes a type to take it off the apply
+screen. There is no update path for `code` and no `DELETE` - requests and balance
+rows point at the row, so a corrected spelling means closing one type and opening
+another, and a withdrawn kind of leave keeps its history on the register. Each of
+those actions is an `LEAVE_TYPE_CREATED`, `_UPDATED`, `_ACTIVATED` or
+`_DEACTIVATED` audit row naming the figures it moved.
+
+`leave_application.document_reference` (120 characters) holds what the applicant
+quoted. It is text, not a file: the platform stores no documents, and the number
+is the part the approver reads before signing and the record keeps afterwards. A
+reference volunteered for a type that does not ask is kept too - it is part of
+what the person filed their request on.
+
+The defaults (`no cap`, `0`, `1`) are the casual-leave process as it already was,
+so the seeded row needs no `UPDATE` and a database holding real requests is not
+re-governed by a rule nobody applied for. No second type is seeded: the allowance
+figures for medical, annual, hajj, maternity or study leave are HR policy, they
+were not in the earlier application either, and a number invented in a migration
+file would end up printed on a signed sheet.
+
+How a report states a year's balance: the staff summary's `Granted/Used/Left`
+columns, the attendance sheet's three balance columns and the leave record's
+balance lines are figures of **one kind of leave at a time**, and each one is
+headed with the kind it adds up - on the screen by the box beside the year, in a
+spreadsheet file by its column headings, on the printed record one named line per
+kind. The day counts beside them, the sheet's day marks and the record's request
+lines cover every kind. A report reads a type by code (`findByCode`), not by
+code-and-open, so a kind the office has closed is still reportable: the year spent
+under it was spent under it. The printed ISO form is the institution's *casual
+leave* paper and refuses a request of any other kind rather than printing it under
+the wrong heading.
+
 ### `leave_balance` index (`V020`)
 
 `uk_leave_balance` is `(employee_id, leave_type_id, leave_year)`, which serves one

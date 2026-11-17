@@ -17,6 +17,20 @@ public interface LeaveBalanceRepository extends JpaRepository<LeaveBalance, Long
     List<LeaveBalance> findByEmployeeIdOrderByYearDesc(Long employeeId);
 
     /**
+     * Every kind of leave one person holds a figure for in one year, which is
+     * what a printed leave record states line by line instead of naming a type
+     * of its own accord.
+     */
+    @EntityGraph(attributePaths = {"leaveType"})
+    List<LeaveBalance> findByEmployeeIdAndYear(Long employeeId, int year);
+
+    /**
+     * How many people hold a balance row of this type. The office closing a type
+     * is told this number, because a closed type's rows stay where they are.
+     */
+    long countByLeaveTypeId(Long leaveTypeId);
+
+    /**
      * Row lock taken before a deduction so two approvals at the same moment
      * cannot both pass the sufficient-balance check.
      */

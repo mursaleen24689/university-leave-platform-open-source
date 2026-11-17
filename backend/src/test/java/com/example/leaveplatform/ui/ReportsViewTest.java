@@ -7,6 +7,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import com.example.leaveplatform.leave.LeaveFilter;
 import com.example.leaveplatform.leave.LeaveStatus;
+import com.example.leaveplatform.reporting.ReportService;
 
 /**
  * The screen never builds the file itself: it hands the person an address that
@@ -28,13 +29,13 @@ class ReportsViewTest {
         // says, so putting one in it would only invite a refusal.
         assertThat(ReportsView.registerHref(null, LeaveFilter.any()))
                 .doesNotContain("departmentId");
-        assertThat(ReportsView.summaryHref(null, 2026)).doesNotContain("departmentId");
+        assertThat(ReportsView.summaryHref(null, 2026, null)).doesNotContain("departmentId");
     }
 
     @Test
     void theDepartmentAnAdministratorChoseTravelsToTheFile() {
         assertThat(ReportsView.registerHref(7L, LeaveFilter.any())).contains("departmentId=7");
-        assertThat(ReportsView.summaryHref(7L, 2026)).contains("departmentId=7&year=2026");
+        assertThat(ReportsView.summaryHref(7L, 2026, null)).contains("departmentId=7&year=2026");
     }
 
     @Test
@@ -58,14 +59,36 @@ class ReportsViewTest {
 
     @Test
     void theSummaryAlwaysNamesTheYearItWasBuiltFor() {
-        assertThat(ReportsView.summaryHref(null, 2025)).endsWith("year=2025");
+        assertThat(ReportsView.summaryHref(null, 2025, null)).endsWith("year=2025");
     }
 
     @Test
     void theAttendanceFileAsksForTheMonthOnTheScreen() {
-        assertThat(ReportsView.attendanceHref(7L, 2026, 3))
+        assertThat(ReportsView.attendanceHref(7L, 2026, 3, null))
                 .isEqualTo("/api/v1/reports/attendance/csv?departmentId=7&year=2026&month=3");
-        assertThat(ReportsView.attendanceHref(null, 2026, 11)).endsWith("year=2026&month=11");
+        assertThat(ReportsView.attendanceHref(null, 2026, 11, null)).endsWith("year=2026&month=11");
+    }
+
+    @Test
+    void theKindOfLeaveOnTheScreenTravelsToTheFileBesideItsColumns() {
+        // The file's headings name the kind whose figures they carry, so the
+        // address has to say which kind the screen was showing.
+        assertThat(ReportsView.summaryHref(null, 2026, "SL")).endsWith("year=2026&leaveType=SL");
+        assertThat(ReportsView.attendanceHref(7L, 2026, 3, "SL"))
+                .isEqualTo("/api/v1/reports/attendance/csv?departmentId=7&year=2026&month=3"
+                        + "&leaveType=SL");
+        // Casual leave is the server's own default: the address the screen opens
+        // with asks for it by saying nothing, and gets the same figures.
+        assertThat(ReportsView.summaryHref(null, 2026, "CL")).endsWith("year=2026");
+    }
+
+    @Test
+    void aClosedKindOfLeaveIsOfferedAsClosed() {
+        assertThat(ReportsView.typeName(new ReportService.ReportType("CL", "Casual Leave", true)))
+                .isEqualTo("Casual Leave");
+        assertThat(ReportsView.typeName(new ReportService.ReportType("PL", "Pilgrimage Leave", false)))
+                .isEqualTo("Pilgrimage Leave (closed)");
+        assertThat(ReportsView.typeName(null)).isEmpty();
     }
 
     @Test

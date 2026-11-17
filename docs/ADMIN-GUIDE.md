@@ -354,7 +354,7 @@ university's mail details go in through this screen when somebody is given them.
   record is listed as `not sent - No e-mail address is saved for that person`.
 - One thing has to be done by the person who runs the server before a password
   can be stored: the environment variable `LEAVE_MAIL_KEY` must be set in
-  `/opt/leave-platform\.env.local`. It is the text that seals the password, and it is
+  `/opt/leave-platform/.env.local`. It is the text that seals the password, and it is
   deliberately not in the database. The screen says so while it is missing, and
   everything except the password still saves. Changing it later means the stored
   password has to be typed again - which is the point.
@@ -509,7 +509,7 @@ queue, and every trace says whose authority was being used.
 ## Leave configuration
 
 Reached from **Leave setup** in the header; only a `CENTRAL_ADMIN` account sees
-it. It holds the two lists that used to need a database edit.
+it. It holds the three lists that used to need a database edit.
 
 - **Public holiday calendar.** Pick the year, then add a date and a name - for
   example 23 March, Republic Day. A holiday is a calendar day: it is skipped
@@ -522,6 +522,38 @@ it. It holds the two lists that used to need a database edit.
   corrected by withdrawing and re-applying, or by a rejection plus a balance
   correction - never by editing history. Both adding and removing are written to
   the audit trail (`HOLIDAY_ADDED`, `HOLIDAY_REMOVED`).
+- **Kinds of leave.** The card lists every type, closed ones included, with the
+  rules the platform applies to it spelled out in one sentence: the days it grants
+  for a year, whether one request is capped, whether a certificate or sanction
+  order has to be quoted, and whether approving as compensatory is offered. The
+  number of requests and balance rows already standing on the type is in the same
+  row, so closing it is a decision taken with the record in sight.
+  - **Add a kind of leave** opens a dialog: a code of 2-20 letters, digits or
+    hyphens (`ML`, `SL`, `HP-MED`), a name, the days granted for a year (0-365),
+    the longest one request - **left empty for no limit**, which is what casual
+    leave has always meant - and the two checkboxes. A new type opens active,
+    because a type added and left closed tells nobody anything. A code already in
+    use is refused, closed types included.
+  - **Edit** changes the name, the days and the rules. The code is shown and cannot
+    be typed into: it is what a signed sheet carries and what a balance row is
+    keyed by, so a corrected spelling means closing the old type and opening a new
+    one. An edit that moves no figure is refused rather than written to the trail.
+  - **Close** and **Open** take a type off the apply screen or put it back. Closing
+    stops new requests only: its requests stay on the register, its balance rows
+    stay as they are, and nothing on this card can be deleted, because a register
+    missing a withdrawn kind of leave would tell half the story.
+  - Like the calendar, a change reaches what happens from then on. An allowance
+    applies to the balance rows created after it, never to a year already written -
+    correct that person's row under **Balance corrections** - and a request keeps the
+    days counted when it was filed. Each action is audited with the figures it moved
+    (`LEAVE_TYPE_CREATED`, `LEAVE_TYPE_UPDATED`, `LEAVE_TYPE_ACTIVATED`,
+    `LEAVE_TYPE_DEACTIVATED`).
+  - **What a report does with a second kind:** the staff summary, the monthly
+    attendance sheet and the printed leave record state one kind of leave's
+    balance figures at a time and name that kind in the column heading, the
+    screen and the file. On **Reports** the box beside the year picks which kind
+    those three columns add up; it opens on casual leave, which is what every
+    sheet has shown so far. See the Reports section below.
 - **Balance corrections.** Search the staff number or name, open **Balances** on
   the person, then **Correct** the row for the year and leave type. The dialog
   shows how many days are already used and refuses a grant below it, so nobody
@@ -529,12 +561,22 @@ it. It holds the two lists that used to need a database edit.
   order - and the entry is audited with the old and new numbers
   (`BALANCE_ADJUSTED`). A correction is not an approval: it changes what the
   person may apply for, nothing else.
-- Implemented: one leave type (Casual Leave, 25 days a year), the university
-  holiday calendar read by the day counter, and corrections of a single
-  employee's yearly balance.
-- Planned, not built yet: more leave types with their own entitlement,
-  carry-forward and attachment rules; per-department holidays; the year-end
-  reset. Changing a type does not rewrite past balances.
+- Implemented: the university holiday calendar read by the day counter, the
+  **kinds of leave and the rules each one carries** - now opened, edited, closed
+  and audited on this screen rather than inserted in the database - and
+  corrections of a single employee's yearly balance. The types come from `V021`:
+  an allowance, an optional cap on how long one request may be, whether the
+  applicant must quote a certificate or sanction order, and whether the type may
+  be granted as compensatory leave. One type is seeded - Casual Leave, code `CL`,
+  25 days - and its settings are exactly the process the platform had before, so
+  nothing that was already filed changes meaning.
+- Planned, not built yet: the **entitlement figures** for a second kind of leave.
+  The card will hold them as soon as HR confirms them; they were not in the earlier application, and
+  this platform does not invent a number that somebody then signs. The reports
+  already name the kind whose balance they add up, so a confirmed figure can be
+  opened on Leave setup and read on a signed sheet the same day. Per-department
+  holidays, leave types one faculty offers and another does not, and the year-end
+  reset remain unbuilt. Changing a type does not rewrite past balances.
 
 ## Year end (planned)
 
@@ -555,13 +597,21 @@ Three reports exist, on the **Reports** screen (`/reports`) and over the API (se
   `GET /api/v1/reports/register/csv` gives the same rows as a spreadsheet file.
 - **Staff summary** - one line per active employee for one year: the days
   granted, the days used, what is left, the days already approved, the days
-  still waiting and how many requests the person made.
-  `GET /api/v1/reports/staff-summary` and `.../staff-summary/csv`.
+  still waiting and how many requests the person made. The three balance figures
+  are **one kind of leave's**, named in the heading - `Granted (Casual Leave)`,
+  and so on - while the three day figures are headed **(every kind)**. Ask for
+  another kind with `?leaveType=CODE`, on the screen in the box beside the year:
+  `GET /api/v1/reports/staff-summary` and `.../staff-summary/csv`. A kind the
+  office has closed is still read, because the year spent under it was spent
+  under it.
 - **Monthly attendance sheet** - one line per active employee and one cell per
   day of one month, with the totals beside them.
-  `GET /api/v1/reports/attendance` and `.../attendance/csv`. The cells say:
+  `GET /api/v1/reports/attendance` and `.../attendance/csv`. The same
+  `leaveType` question picks which kind the **Granted / Used / Left** columns add
+  up, and the file's own legend line says so. The cells say:
   **W** weekend (Saturday or Sunday), **H** a day in the holiday calendar,
-  **CL** approved casual leave, **CL\*** approved as compensatory, **?** a
+  a **leave type's code** (`CL`, and any other type in use) approved leave of
+  that kind, the same code with **\*** approved as compensatory, **?** a
   request covering that day that nobody has decided yet, and **blank** for a day
   with nothing recorded. A blank is not a mark of presence: the platform holds
   leave requests, not attendance, and the sheet says so on screen and in its own
@@ -618,7 +668,7 @@ What an administrator needs to know about them:
   that is badly shaped are refused in the same sentence, so the endpoint cannot
   be used to find out which half someone guessed.
 - **The public check is counted, and the count is per address.** One address may
-  ask 60 checks in a minute (`app.verify.checks-per-address-per-minute`); after
+  ask 60 checks in a minute (`ned.verify.checks-per-address-per-minute`); after
   that it is answered `429` with a `Retry-After` and a sentence that names no
   person, no leave and no reason, and the count opens again by itself a minute
   later. A visitor who is told to wait while checking a stack of forms is either
@@ -639,10 +689,12 @@ What an administrator needs to know about them:
 
 - **A person's year prints as one sheet each.** Ticking names on the staff
   summary and pressing *Print the leave records for the names ticked below*
-  gives one A4 upright page per person: the year on the paper, the granted, spent
-  and left figures beside the requests that produced them, and every request
-  whatever was decided about it - approved, still waiting, refused, withdrawn -
-  with the days of a period printed from its first day to its last. Two signature
+  gives one A4 upright page per person: the year on the paper, a line of granted,
+  spent and left figures for **each kind of leave** that person holds or asked for
+  that year - each named - above the requests that produced them, every request
+  whatever was decided about it (approved, still waiting, refused, withdrawn) with
+  the kind of leave it asks for on its own line and the days of a period printed
+  from its first day to its last. Two signature
   lines close it. The sheet says what it is not: it is not an attendance
   register, so a day with no line on it is a day nothing was asked for, and the
   balance is stamped with the day the page was printed rather than 31 December,

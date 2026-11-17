@@ -61,35 +61,46 @@ public class ReportController {
                 new LeaveFilter(from, to, status)));
     }
 
+    /**
+     * The staff summary. {@code leaveType} picks the kind of leave whose
+     * balance the three granted/used/left figures are; nothing named is casual
+     * leave, and the day counts beside them are of every kind either way.
+     */
     @GetMapping("/staff-summary")
     List<StaffSummaryRow> staffSummary(Authentication authentication,
             @RequestParam(required = false) Long departmentId,
-            @RequestParam(required = false) Integer year) {
-        return reports.staffSummary(authentication.getName(), departmentId, yearOf(year));
+            @RequestParam(required = false) Integer year,
+            @RequestParam(required = false) String leaveType) {
+        return reports.staffSummary(authentication.getName(), departmentId, yearOf(year), leaveType);
     }
 
     @GetMapping("/staff-summary/csv")
     ResponseEntity<byte[]> staffSummaryCsv(Authentication authentication,
             @RequestParam(required = false) Long departmentId,
-            @RequestParam(required = false) Integer year) {
-        return download(reports.staffSummaryCsv(authentication.getName(), departmentId, yearOf(year)));
+            @RequestParam(required = false) Integer year,
+            @RequestParam(required = false) String leaveType) {
+        return download(reports.staffSummaryCsv(authentication.getName(), departmentId, yearOf(year),
+                leaveType));
     }
 
     @GetMapping("/attendance")
     AttendanceSheet attendance(Authentication authentication,
             @RequestParam(required = false) Long departmentId,
             @RequestParam(required = false) Integer year,
-            @RequestParam(required = false) Integer month) {
-        return reports.attendanceSheet(authentication.getName(), departmentId, yearOf(year), monthOf(month));
+            @RequestParam(required = false) Integer month,
+            @RequestParam(required = false) String leaveType) {
+        return reports.attendanceSheet(authentication.getName(), departmentId, yearOf(year),
+                monthOf(month), leaveType);
     }
 
     @GetMapping("/attendance/csv")
     ResponseEntity<byte[]> attendanceCsv(Authentication authentication,
             @RequestParam(required = false) Long departmentId,
             @RequestParam(required = false) Integer year,
-            @RequestParam(required = false) Integer month) {
-        return download(reports.attendanceCsv(authentication.getName(), departmentId,
-                yearOf(year), monthOf(month)));
+            @RequestParam(required = false) Integer month,
+            @RequestParam(required = false) String leaveType) {
+        return download(reports.attendanceCsv(authentication.getName(), departmentId, yearOf(year),
+                monthOf(month), leaveType));
     }
 
     /**

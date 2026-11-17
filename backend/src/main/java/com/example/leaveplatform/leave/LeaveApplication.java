@@ -24,6 +24,9 @@ public class LeaveApplication {
     /** The prefix the printed form and the verification read both quote. */
     public static final String REFERENCE_PREFIX = "LV-";
 
+    /** How much of a certificate or sanction order the record can hold. */
+    public static final int MAX_DOCUMENT_REFERENCE = 120;
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -57,6 +60,15 @@ public class LeaveApplication {
 
     @Column(length = 1000)
     private String reason;
+
+    /**
+     * The supporting document quoted on the request, when the leave type asks for
+     * one ({@link LeaveType#isDocumentRequired()}). A reference and not a file:
+     * the platform stores no documents, and the number is what the approver reads
+     * before signing and what the record keeps after.
+     */
+    @Column(name = "document_reference", length = 120)
+    private String documentReference;
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
@@ -114,6 +126,16 @@ public class LeaveApplication {
         this.reason = reason;
         this.status = status;
         this.supervisorEmployeeId = supervisorEmployeeId;
+    }
+
+    /**
+     * Records the document the applicant quoted. Only the submission path calls
+     * it, and only after {@link LeaveService} has refused the request when the
+     * type demands a reference and none was given, so a type that requires a
+     * certificate never has a row without one.
+     */
+    void attachDocument(String documentReference) {
+        this.documentReference = documentReference;
     }
 
     void recommend(String remarks) {
@@ -188,6 +210,10 @@ public class LeaveApplication {
 
     public String getReason() {
         return reason;
+    }
+
+    public String getDocumentReference() {
+        return documentReference;
     }
 
     public LeaveStatus getStatus() {

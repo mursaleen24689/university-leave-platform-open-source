@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -26,8 +27,9 @@ import com.example.leaveplatform.identity.Employee;
 import com.example.leaveplatform.identity.EmployeeRepository;
 
 /**
- * Casual leave rules, taken from the application this platform replaces. See
- * docs/LEAVE-RULES.md for the rules and the deliberate differences.
+ * Leave rules, taken from the application this platform replaces and extended with the per
+ * type limits {@link LeaveType} carries. See docs/LEAVE-RULES.md for the rules
+ * and the deliberate differences.
  *
  * <p>Where a step of the workflow asks "is this your queue", the answer includes
  * the dated windows {@link DelegationService} holds: a colleague a supervisor
@@ -73,15 +75,30 @@ public class LeaveService {
         this.delegations = delegations;
     }
 
+    /**
+     * This person's year, once per leave type they may ask for.
+     *
+     * <p>A type with no balance row yet still appears, carrying the allowance the
+     * type itself declares, because "nothing spent this year" and "no such kind of
+     * leave" are different answers and a screen must not confuse them. One read per
+     * active type is deliberate: there are a handful of types, and the alternative
+     * - the reporting query that loads a whole year for everybody - reads far more
+     * than one person's row to answer it.
+     */
     @Transactional(readOnly = true)
-    public LeaveBalanceResponse balance(String username) {
+    public List<LeaveBalanceResponse> balances(String username) {
         AppUser user = account(username);
-        LeaveType type = casualType();
         int year = LocalDate.now().getYear();
-        return balances.findByEmployeeIdAndLeaveTypeIdAndYear(user.getEmployee().getId(), type.getId(), year)
-                .map(LeaveService::toBalance)
-                .orElseGet(() -> new LeaveBalanceResponse(type.getCode(), type.getName(), year,
-                        type.getAnnualAllowance(), 0, type.getAnnualAllowance()));
+        List<LeaveBalanceResponse> shown = new ArrayList<>();
+        for (LeaveType type : types.findByActiveTrueOrderByCodeAsc()) {
+            shown.add(balances.findByEmployeeIdAndLeaveTypeIdAndYear(
+                            user.getEmployee().getId(), type.getId(), year)
+                    .map(LeaveService::toBalance)
+                    .orElseGet(() -> new LeaveBalanceResponse(type.getCode(), type.getName(), year,
+                            type.getAnnualAllowance(), 0, type.getAnnualAllowance(),
+                            type.getMaxContinuousDays(), type.isDocumentRequired())));
+        }
+        return shown;
     }
 
     @Transactional(readOnly = true)
@@ -162,12 +179,34 @@ public class LeaveService {
                     + ", then for " + end.withDayOfYear(1) + " to " + end + ".");
         }
 
-        LeaveType type = casualType();
+        LeaveType type = requestedType(request.leaveTypeCode());
         Set<LocalDate> holidayDates = new HashSet<>(holidays.findDatesBetween(start, end));
         int days = LeaveDayCounter.countInclusive(start, end, holidayDates);
         if (days == 0) {
             throw new LeaveRuleException(
                     "These dates contain only public holidays, so there is no leave day to count.");
+        }
+        Integer longest = type.getMaxContinuousDays();
+        if (longest != null && days > longest) {
+            throw new LeaveRuleException(
+                    ("One %s request cannot cover more than %d day(s); this one covers %d."
+                            + " Ask for %d and make a second request for the rest, or apply for"
+                            + " a different kind of leave.").formatted(
+                            type.getName(), longest, days, longest));
+        }
+        // Kept whether or not the type asked for it: a person who volunteers the
+        // number of a sanction order has said something the office would otherwise
+        // read on paper and nowhere else.
+        String document = clean(request.documentReference());
+        if (document != null && document.length() > LeaveApplication.MAX_DOCUMENT_REFERENCE) {
+            throw new LeaveRuleException("The document reference is too long: write at most %d"
+                    + " characters - the number and its date are enough.".formatted(
+                    LeaveApplication.MAX_DOCUMENT_REFERENCE));
+        }
+        if (document == null && type.isDocumentRequired()) {
+            throw new LeaveRuleException(("%s needs the supporting document quoted before it can"
+                    + " be filed - the certificate or sanction order number, and its date, as"
+                    + " written on the paper.").formatted(type.getName()));
         }
         if (applications.existsOverlapping(employee.getId(), start, end, BLOCKING_STATUSES)) {
             throw new LeaveRuleException(
@@ -178,11 +217,14 @@ public class LeaveService {
         Long supervisor = hasRole(user, AppRole.HOD) ? null : employee.getSupervisorEmployeeId();
         LeaveStatus status = supervisor == null ? LeaveStatus.PENDING : LeaveStatus.PENDING_SUPERVISOR;
 
-        LeaveApplication saved = applications.save(new LeaveApplication(
-                employee, type, start, end, days, clean(request.reason()), status, supervisor));
+        LeaveApplication application = new LeaveApplication(
+                employee, type, start, end, days, clean(request.reason()), status, supervisor);
+        application.attachDocument(document);
+        LeaveApplication saved = applications.save(application);
         audit.recordAs(username, AuditAction.LEAVE_SUBMITTED, "LEAVE_APPLICATION", saved.getId(),
                 "Submitted " + type.getCode() + " " + days + " day(s) from " + start + " to " + end
-                        + "; status " + status + ".");
+                        + "; status " + status
+                        + (document == null ? "" : "; document " + document) + ".");
         notifier.submitted(saved);
         return toResponse(saved);
     }
@@ -234,6 +276,14 @@ public class LeaveService {
         }
         if (compensate && !approve) {
             throw new LeaveRuleException("Compensatory leave only applies when approving a request.");
+        }
+        if (compensate && !application.getLeaveType().allowsCompensatory()) {
+            // The days were earned back by duty, which is a statement about the
+            // kind of leave, not about the person deciding it - a type the rules
+            // do not allow to be earned back cannot be granted that way at a desk.
+            throw new LeaveRuleException(("%s cannot be granted as compensatory leave; approve it"
+                    + " against the balance in the usual way.").formatted(
+                    application.getLeaveType().getName()));
         }
 
         boolean centralAdmin = hasRole(user, AppRole.CENTRAL_ADMIN);
@@ -328,10 +378,20 @@ public class LeaveService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED));
     }
 
-    private LeaveType casualType() {
-        return types.findByCodeAndActiveTrue(LeaveType.CASUAL)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
-                        "The casual leave type is not configured."));
+    /**
+     * The kind of leave a request asks for, by the code the screen sent. An
+     * inactive type is refused as if it did not exist: a type the university has
+     * closed is closed for filings, and the difference between "no such code" and
+     * "no longer open" tells an applicant nothing they could act on.
+     */
+    private LeaveType requestedType(String code) {
+        String wanted = clean(code);
+        if (wanted == null) {
+            throw new LeaveRuleException("Choose the kind of leave you are asking for.");
+        }
+        return types.findByCodeAndActiveTrue(wanted.toUpperCase(Locale.ROOT))
+                .orElseThrow(() -> new LeaveRuleException(
+                        "There is no open kind of leave called " + wanted + "."));
     }
 
     private static boolean hasRole(AppUser user, String roleCode) {
@@ -352,13 +412,16 @@ public class LeaveService {
     }
 
     private static LeaveBalanceResponse toBalance(LeaveBalance balance) {
+        LeaveType type = balance.getLeaveType();
         return new LeaveBalanceResponse(
-                balance.getLeaveType().getCode(),
-                balance.getLeaveType().getName(),
+                type.getCode(),
+                type.getName(),
                 balance.getYear(),
                 balance.getAllocated(),
                 balance.getUsed(),
-                balance.remaining());
+                balance.remaining(),
+                type.getMaxContinuousDays(),
+                type.isDocumentRequired());
     }
 
     private static LeaveApplicationResponse toResponse(LeaveApplication application) {
@@ -374,10 +437,13 @@ public class LeaveService {
                 employee.getFullName(),
                 employee.getDepartment().getName(),
                 application.getLeaveType().getCode(),
+                application.getLeaveType().getName(),
+                application.getLeaveType().allowsCompensatory(),
                 application.getStartDate(),
                 application.getEndDate(),
                 application.getDays(),
                 application.getReason(),
+                application.getDocumentReference(),
                 application.getStatus(),
                 application.getStatus().label(),
                 application.isCompensated(),

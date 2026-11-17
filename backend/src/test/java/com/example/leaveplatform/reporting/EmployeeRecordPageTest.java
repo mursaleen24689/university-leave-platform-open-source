@@ -47,12 +47,34 @@ class EmployeeRecordPageTest {
     }
 
     @Test
-    void theThreeBalanceFiguresAreTheOnesThePlatformHolds() {
+    void theBalanceFiguresAreTheOnesThePlatformHoldsAndSayWhichKindTheyAdd() {
         String page = EmployeeRecordPage.of(List.of(record(15, 4)), "report.reader", PRINTED);
 
-        assertThat(page).contains("<b>15</b><span>days granted for 2026</span>")
-                .contains("<b>4</b><span>days spent</span>")
-                .contains("<b>11</b><span>days left</span>");
+        assertThat(page).contains("<th>Casual Leave</th>")
+                .contains("<td class=\"c\">15</td><td class=\"c\">4</td><td class=\"c\">11</td>");
+    }
+
+    @Test
+    void eachKindOfLeaveIsStatedWithItsOwnFiguresAndNamedOnItsOwnRows() {
+        EmployeeRecord.Entry casualLeave =
+                entry("LV-000111", LeaveStatus.APPROVED, false, WEDNESDAY);
+        EmployeeRecord.Entry studyLeave =
+                entryOf("Study Leave", "LV-000112", LeaveStatus.APPROVED, false, WEDNESDAY);
+        String page = EmployeeRecordPage.of(List.of(new EmployeeRecord("EMP-001", "Test Employee",
+                "Assistant Professor", DEPARTMENT, YEAR,
+                List.of(new EmployeeRecord.Balance("Casual Leave", 15, 4),
+                        new EmployeeRecord.Balance("Study Leave", 10, 0)),
+                List.of(casualLeave, studyLeave))), "report.reader", PRINTED);
+
+        // Two kinds of leave are two allowances. A single pair of figures heading
+        // the sheet would add one to the other and call it the year, which is how
+        // a report comes to understate a person without showing it.
+        assertThat(page).contains("<th>Casual Leave</th><td class=\"c\">15</td><td class=\"c\">4</td>"
+                + "<td class=\"c\">11</td>")
+                .contains("<th>Study Leave</th><td class=\"c\">10</td><td class=\"c\">0</td>"
+                        + "<td class=\"c\">10</td>");
+        assertThat(page).contains("<td>Casual Leave</td>").contains("<td>Study Leave</td>");
+        assertThat(page).contains("of 2 kinds of leave counted together");
     }
 
     @Test
@@ -132,14 +154,22 @@ class EmployeeRecordPageTest {
 
     @Test
     void nothingTypedIntoAStaffRecordBecomesMarkup() {
+        EmployeeRecord.Entry awkwardKind =
+                entryOf("<i>x</i>", "LV-000111", LeaveStatus.APPROVED, false, WEDNESDAY);
         EmployeeRecord awkward = new EmployeeRecord("EMP-001", "Ms <script>evil</script>",
-                "Dean \"A\" & B", DEPARTMENT, YEAR, 15, 4, List.of());
+                "Dean \"A\" & B", DEPARTMENT, YEAR,
+                List.of(new EmployeeRecord.Balance("<b>Casual</b> Leave", 15, 4)),
+                List.of(awkwardKind));
 
         String page = EmployeeRecordPage.of(List.of(awkward), "report.reader", PRINTED);
 
         assertThat(page).contains("Ms &lt;script&gt;evil&lt;/script&gt;")
                 .contains("Dean &quot;A&quot; &amp; B")
                 .doesNotContain("<script>evil</script>");
+        // A kind of leave's name is typed by the office on Leave setup, so it is
+        // the same kind of input as a person's name and is read the same way.
+        assertThat(page).contains("&lt;b&gt;Casual&lt;/b&gt; Leave").contains("&lt;i&gt;x&lt;/i&gt;")
+                .doesNotContain("<b>Casual</b> Leave").doesNotContain("<i>x</i>");
     }
 
     @Test
@@ -176,15 +206,22 @@ class EmployeeRecordPageTest {
                 .contains("a day with no line on it is a day nothing was asked for");
     }
 
+    /** A year with only casual leave to state: the figures of that one kind. */
     private static EmployeeRecord record(int allocated, int used, EmployeeRecord.Entry... entries) {
         return new EmployeeRecord("EMP-001", "Test Employee", "Assistant Professor", DEPARTMENT,
-                YEAR, allocated, used, List.of(entries));
+                YEAR, List.of(new EmployeeRecord.Balance("Casual Leave", allocated, used)),
+                List.of(entries));
     }
 
     private static EmployeeRecord.Entry entry(String reference, LeaveStatus status,
             boolean compensatory, LocalDate decidedOn) {
-        return new EmployeeRecord.Entry(reference, MONDAY, WEDNESDAY, 2, status, compensatory,
-                decidedOn);
+        return entryOf("Casual Leave", reference, status, compensatory, decidedOn);
+    }
+
+    private static EmployeeRecord.Entry entryOf(String leaveType, String reference,
+            LeaveStatus status, boolean compensatory, LocalDate decidedOn) {
+        return new EmployeeRecord.Entry(reference, leaveType, MONDAY, WEDNESDAY, 2, status,
+                compensatory, decidedOn);
     }
 
     private static int occurrences(String haystack, String needle) {

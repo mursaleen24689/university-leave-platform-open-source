@@ -1,18 +1,47 @@
 # Leave rules
 
-The rules below were taken from the single-department leave application this platform replaces
-on 2026-10-30 so that staff meet the same process in the new platform. Where the
-new platform deliberately differs, the difference is stated.
+The rules below were taken from the single-department leave application this
+platform replaces, on 2026-10-30, so that staff meet the same process here.
+Where the new platform deliberately differs, the difference is stated.
 
 ## Leave type and allowance
 
-- One type in the first version: **Casual Leave**, code `CL`.
-- 25 days per employee per calendar year (`leave_type.annual_allowance`).
+- One type is seeded: **Casual Leave**, code `CL`, 25 days per employee per
+  calendar year (`leave_type.annual_allowance`).
+- Every type carries its own rules, so a second kind of leave is something the
+  office opens on **Leave setup**, not code nobody has written (`V021`):
+  - `max_continuous_days` - the longest one request may be. Null means no cap;
+    casual leave has none, as the earlier application had none.
+  - `document_required` - a request of this type cannot be filed without quoting
+    its certificate or sanction order. What is quoted is a reference
+    (`leave_application.document_reference`), not a file; the platform stores no
+    documents.
+  - `allows_compensatory` - whether the type can be granted without spending
+    days. Duty on a holiday is repaid in the kind of leave a person would
+    otherwise have taken; granting a type they are owed anyway that way would
+    give the same time twice.
+- An applicant chooses the kind of leave; the server refuses a code that is not
+  an open type, and a request that breaks the type's own rules, before anything
+  is written.
+- On **Leave setup** the office opens a kind of leave with its code, name, days for
+  a year and the three rules above, changes those figures afterwards, and closes a
+  type to take it off the apply screen. Two things are deliberately not offered:
+  a **code is never edited** afterwards, because it is what an approver reads on a
+  signed sheet and what a balance row is keyed by (close the type and open another
+  instead), and a type is **never deleted**, because a register that lost the rows
+  of a withdrawn kind of leave would tell half the story.
+- Changing a type changes what happens from then on, not what was already decided.
+  A new allowance reaches the balance rows created after the change; a year already
+  written keeps its figures, and one person's corrected year is the balance
+  correction on the same screen. A request keeps the days the server counted when it
+  was filed, exactly as a calendar change leaves past counts alone. Every one of
+  these edits is an audit row naming the figures it moved.
 - A balance row is created the first time an employee needs it and allocated the
   type's allowance for that year. The earlier application created the row when the account was made;
   the new platform creates it on demand, which needs no back-fill for imports.
-  A central administrator can also create or correct a row for one employee and
-  one year from **Leave setup**, and a reason for the change is mandatory there.
+  A central administrator can also create or correct a row for one employee, one
+  type and one year from **Leave setup**, and a reason for the change is
+  mandatory there.
 
 ## Counting days
 
@@ -57,13 +86,17 @@ new platform deliberately differs, the difference is stated.
   "acting for &lt;name&gt;, DL-xxxxxx" beside it and a notice to the delegator.
 - A decision is refused if the status changed in the meantime, so two people
   cannot decide the same request.
-- Approval deducts the days from the year's balance in the same transaction and
-  is refused when the balance is short, as it always was.
+- Approval deducts the days from that year's balance **of the requested type** in
+  the same transaction and is refused when the balance is short, exactly as the
+  application this platform replaces refused it.
 - **Compensatory approval** grants the leave and deducts nothing. This is what
   The earlier schema recorded as `isCompensated` on the same decision screen, and it is what a
   department head uses when the days were earned back by duty on a holiday or
   weekend. The request is marked `compensated`, so a report can tell the two
   kinds of approval apart, and the audit entry says the balance was not touched.
+  It is offered only for a type whose `allows_compensatory` is set: the button is
+  absent from the queue for the others, and the service refuses the decision
+  whoever asks, so a screen cannot promise what the rules would not grant.
 - **Withdrawal** is the applicant's own action, allowed only while the request
   is still waiting. The earlier system deleted the row; here it is kept with status
   `WITHDRAWN` because the audit trail and the leave register have to show that
@@ -83,12 +116,15 @@ new platform deliberately differs, the difference is stated.
 
 | Screen | Route | Shows |
 | --- | --- | --- |
-| My leave | `/leave` | The year's balance, a request form, the employee's own requests and a withdraw action on the ones still waiting; a period and a status narrow the list |
-| Approvals | `/approvals` | Requests waiting for the signed-in supervisor, and requests waiting for the employee's HOD or a central administrator, with approve, approve-as-compensatory and reject actions; a period narrows both queues |
-| Leave setup | `/leave-config` | The public holiday calendar for a year, and one employee's balance rows with a correction dialog that requires a reason (central administrator only) |
+| My leave | `/leave` | This year's standing in every open kind of leave, a request form that asks which kind and states that kind's own limit, the employee's own requests and a withdraw action on the ones still waiting; a period and a status narrow the list |
+| Approvals | `/approvals` | Requests waiting for the signed-in supervisor, and requests waiting for the employee's HOD or a central administrator, each row naming its kind of leave and the document quoted on it, with approve, approve-as-compensatory (only where the type allows it) and reject actions; a period narrows both queues |
+| Leave setup | `/leave-config` | The public holiday calendar for a year, the kinds of leave with the rules each one carries - opened, changed and closed here - and one employee's balance rows with a correction dialog that requires a reason (central administrator only) |
 
-The same actions are available as JSON: `GET /api/v1/leave/balance`,
-`GET /api/v1/leave/applications`, `POST /api/v1/leave/applications`,
+The same actions are available as JSON: `GET /api/v1/leave/balance` (one entry per
+open type, with that type's allowance, use and rules),
+`GET /api/v1/leave/applications`,
+`POST /api/v1/leave/applications` (body fields `leaveTypeCode` and, when the type
+asks for one, `documentReference`),
 `GET /api/v1/leave/approvals`,
 `POST /api/v1/leave/applications/{id}/supervisor`,
 `POST /api/v1/leave/applications/{id}/decision` (body field `compensate` for the
@@ -96,9 +132,13 @@ no-deduction approval) and
 `POST /api/v1/leave/applications/{id}/withdraw`. On the administration side:
 `GET /api/v1/admin/holidays?year=`, `POST /api/v1/admin/holidays`,
 `DELETE /api/v1/admin/holidays/{id}`,
+`GET /api/v1/admin/leave-types` (every type, closed ones included),
+`POST /api/v1/admin/leave-types`, `PUT /api/v1/admin/leave-types/{id}` (name, allowance
+and rules - a code is not in the body because it does not change),
+`PUT /api/v1/admin/leave-types/{id}/active`,
 `GET /api/v1/admin/employees/{id}/balances` and
-`PUT /api/v1/admin/employees/{id}/balances`. The browser sends dates only;
-the day count in the answer is the server's own.
+`PUT /api/v1/admin/employees/{id}/balances`. The browser sends dates and the name
+of the type only; the day count in the answer is the server's own.
 
 ### Narrowing a list
 
@@ -130,6 +170,11 @@ the day count in the answer is the server's own.
   the platform knows to be wrong struck through, because paper should not pretend
   the answer is still open. A department head's own leave asks the Dean (CPE), not
   their own chairman.
+- The sheet is the university's **casual leave** paper - its heading, its form
+  code and its two notes are printed on the form itself - so a run that contains
+  a request of another kind is refused and says so, naming the number and the
+  kind. That request is still on the register and on its staff member's leave
+  record; only its own paper is not drawn here.
 - The reason is printed only as far as the box holds - the first
   `IsoFormPage.REASON_ON_PAPER` characters, stopping at a whole word - and then
   says the rest is in the register under that number. The data keeps every word;
@@ -150,6 +195,28 @@ the day count in the answer is the server's own.
   a zero-day request be marked compensated; here a request that contains only
   holidays is refused, so compensatory approval only covers real requests.
 - Half days; whole days only, as before.
-- Other leave types (medical, annual, maternity, ...) and their caps.
+- A **screen** for adding a leave type or changing its rules **is built** (the
+  middle card on Leave setup), so this is no longer a database task. What is still
+  not built around it: a kind of leave is university-wide, like the holiday
+  calendar - there are no types one faculty offers and another does not, and no
+  allowance that differs by department - and a code cannot be edited or a type
+  removed, by design (see above).
+- The **figures** themselves. Nothing in this platform may invent a type's days:
+  casual leave's 25 were copied from the earlier application, and medical, annual, hajj, maternity and
+  study leave have no allowance recorded anywhere here, because those numbers are
+  HR's to confirm. A guessed number opened on the screen ends up measured against a
+  signed sheet.
+- **Reports that name the kind of leave they count are built** - the gap that used
+  to sit here. The leave register lists every kind, the attendance sheet marks each
+  day with the code of the type approved, and the balance figures say whose
+  allowance they add up: the staff summary and the monthly sheet take a kind of
+  leave beside the year and head their granted / used / left columns with that
+  kind, and the printed leave record gives each kind its own line and names the
+  kind on every request row. A day count that covers all kinds is labelled as one,
+  and a year that spans several kinds says so in its totals. A kind the office
+  closes stays reportable, because the year spent under it was spent under it.
+  What is deliberately not offered is a column that adds two allowances together -
+  a sheet that cannot be traced back to one type's rule is a sheet nobody should
+  sign.
 - Attachments, email notices, and the yearly reset job (the allowance is per
   year, so a new year starts from the type's allowance automatically).

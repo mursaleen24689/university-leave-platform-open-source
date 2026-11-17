@@ -73,10 +73,15 @@ public class ApprovalsView extends VerticalLayout {
         grid.addColumn(LeaveApplicationResponse::reference).setHeader("Reference").setAutoWidth(true);
         grid.addColumn(LeaveApplicationResponse::employeeName).setHeader("Employee").setAutoWidth(true);
         grid.addColumn(LeaveApplicationResponse::departmentName).setHeader("Department").setAutoWidth(true);
+        grid.addColumn(LeaveApplicationResponse::leaveTypeName).setHeader("Type").setAutoWidth(true);
         grid.addColumn(LeaveApplicationResponse::startDate).setHeader("From").setAutoWidth(true);
         grid.addColumn(LeaveApplicationResponse::endDate).setHeader("To").setAutoWidth(true);
         grid.addColumn(LeaveApplicationResponse::days).setHeader("Days").setAutoWidth(true);
         grid.addColumn(LeaveApplicationResponse::reason).setHeader("Reason").setAutoWidth(true);
+        // What the applicant filed their request on: the approver reads the number
+        // before signing, so it has to be on the screen the decision is made from.
+        grid.addColumn(LeaveApplicationResponse::documentReference).setHeader("Document")
+                .setAutoWidth(true);
         Grids.scrollable(grid);
     }
 
@@ -127,32 +132,37 @@ public class ApprovalsView extends VerticalLayout {
 
     /**
      * Final decision. Compensatory approval grants the leave without spending
-     * days from the balance, the way the earlier application marked a request as compensated.
+     * days from the balance, the way the earlier application marks a request as compensated. Only a
+     * type that can be earned back by duty is offered that button, so a queue
+     * never shows a decision the service would refuse.
      */
     private HorizontalLayout decisionActions(LeaveApplicationResponse application) {
         Button approve = new Button("Approve", event -> RemarkDialog.open(
                 heading("Approve", application),
-                "The %d day(s) will be deducted from their leave balance for this year."
-                        .formatted(application.days()),
+                "The %d day(s) will be deducted from their %s balance for this year.".formatted(
+                        application.days(), application.leaveTypeName()),
                 "Approve", "Approved.",
                 remarks -> decide(application, true, false, remarks)));
         approve.addThemeVariants(ButtonVariant.LUMO_PRIMARY, ButtonVariant.LUMO_SMALL);
+        Button reject = new Button("Reject", event -> RemarkDialog.open(
+                heading("Reject", application), null, "Reject", "Rejected.",
+                remarks -> decide(application, false, false, remarks)));
+        reject.addThemeVariants(ButtonVariant.LUMO_ERROR, ButtonVariant.LUMO_SMALL);
+        if (!application.allowsCompensatory()) {
+            return Rows.wrap(approve, reject);
+        }
         Button compensate = new Button("Approve as compensatory", event -> RemarkDialog.open(
                 heading("Approve as compensatory leave", application),
                 "The leave is granted, but no days are deducted from the balance.",
                 "Approve without deduction", "Approved as compensatory leave.",
                 remarks -> decide(application, true, true, remarks)));
         compensate.addThemeVariants(ButtonVariant.LUMO_CONTRAST, ButtonVariant.LUMO_SMALL);
-        Button reject = new Button("Reject", event -> RemarkDialog.open(
-                heading("Reject", application), null, "Reject", "Rejected.",
-                remarks -> decide(application, false, false, remarks)));
-        reject.addThemeVariants(ButtonVariant.LUMO_ERROR, ButtonVariant.LUMO_SMALL);
         return Rows.wrap(approve, compensate, reject);
     }
 
     private static String heading(String verb, LeaveApplicationResponse application) {
-        return "%s %d day(s) for %s (%s to %s)?".formatted(
-                verb, application.days(), application.employeeName(),
+        return "%s %d day(s) of %s for %s (%s to %s)?".formatted(
+                verb, application.days(), application.leaveTypeName(), application.employeeName(),
                 application.startDate(), application.endDate());
     }
 
