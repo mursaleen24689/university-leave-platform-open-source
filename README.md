@@ -161,6 +161,10 @@ stylesheet are placeholders, and every secret in `.env.example` is empty. If you
 point this at your own organization, replace `V006` with your structure — it is
 the only migration that holds names rather than rules.
 
+## Contact
+
+For licensing questions, collaboration, or other project inquiries, email Mursaleen at [mursaleen@neduet.edu.pk](mailto:mursaleen@neduet.edu.pk). Please include the project name in the subject.
+
 ## Licence
 
 Released under the MIT licence — see [`LICENSE`](LICENSE).
