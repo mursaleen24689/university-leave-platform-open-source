@@ -1,8 +1,6 @@
 # University Leave Platform
 
-Leave management for a whole institution: one place where staff apply, heads of
-department approve, administrators set the rules, and every decision leaves a
-trace that can be read back years later.
+This open-source university leave management system coordinates requests across departments. Staff apply, department heads approve and administrators configure policies. Each decision is recorded in an audit trail for later review.
 
 **Status:** a working application, not a hosted service. Everything described
 here runs: `641` unit tests pass with `./mvnw verify`, the migrations apply to an
